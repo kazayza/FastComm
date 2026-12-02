@@ -472,6 +472,8 @@ public class TreasuryController : ControllerBase
         if (cust is null) return NotFound(new { message = "العميل مش موجود" });
 
         var end = to ?? DateTime.UtcNow.Date.AddDays(1);
+        var fromDate = DateOnly.FromDateTime(from ?? DateTime.MinValue);
+        var endDate = DateOnly.FromDateTime(end);
 
         // رصيد أول المدة = كل اللي فات قبل «من»
         var openingInvoices = await _db.Invoices.AsNoTracking()
@@ -485,6 +487,27 @@ public class TreasuryController : ControllerBase
             .SumAsync(p => (decimal?)p.Amount, ct) ?? 0;
 
         var opening = openingInvoices - openingPayments;
+
+        /* #106 — الرصيد الافتتاحي المخزن على العميل (موقع الإشارة):
+           - بلا تاريخ أو تاريخه قبل بداية المدة: يُطوى داخل «رصيد أول المدة».
+           - تاريخه داخل المدة: يظهر سطر حركة «رصيد افتتاحي» بترتيبه الزمني.
+           - تاريخه بعد نهاية المدة: لم يحن بعد — يُستبعد من هذا الكشف. */
+        StmtLine? openingLine = null;
+        if (cust.OpeningBalance != 0)
+        {
+            if (cust.OpeningBalanceDate is null || cust.OpeningBalanceDate.Value < fromDate)
+            {
+                opening += cust.OpeningBalance;
+            }
+            else if (cust.OpeningBalanceDate.Value < endDate)
+            {
+                openingLine = new StmtLine(
+                    cust.OpeningBalanceDate.Value.ToDateTime(TimeOnly.MinValue),
+                    "OpeningBalance", "—", "رصيد افتتاحي",
+                    cust.OpeningBalance > 0 ? cust.OpeningBalance : 0,
+                    cust.OpeningBalance < 0 ? -cust.OpeningBalance : 0, 0);
+            }
+        }
 
         var invoices = await _db.Invoices.AsNoTracking()
             .Where(i => !i.IsDeleted && i.CustomerId == customerId &&
@@ -512,6 +535,13 @@ public class TreasuryController : ControllerBase
                 p.ChequeNumber != null ? "شيك " + p.ChequeNumber : p.Notes, 0, p.Amount, 0)))
             .OrderBy(l => l.Date)
             .ToList();
+
+        /* #106 — زرع سطر الرصيد الافتتاحي في موضعه الزمني (قبل حركات يومه) */
+        if (openingLine is not null)
+        {
+            var idx = lines.FindIndex(l => l.Date >= openingLine.Date);
+            if (idx < 0) lines.Add(openingLine); else lines.Insert(idx, openingLine);
+        }
 
         var bal = opening;
         for (var i = 0; i < lines.Count; i++)

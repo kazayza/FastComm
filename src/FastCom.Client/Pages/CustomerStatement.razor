@@ -1,0 +1,728 @@
+@page "/customers/{Id:int}/statement"
+@attribute [Authorize]
+@using System.Net.Http.Json
+@using FastCom.Client.Auth
+@inject HttpClient Http
+@inject AuthService Auth
+@inject CompanyService Company
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>كشف حساب عميل — فاست كوم</PageTitle>
+
+@* ═══════════════════════════════════════════
+   #106 — كشف حساب العميل صفحة كاملة قابلة للطباعة (كان حوارًا في قائمة
+   العملاء). نفس مصدر الحوار: GET api/treasury/customer-statement،
+   ومحكوم بصلاحية CUSTOMER.STATEMENT نفسها.
+═══════════════════════════════════════════ *@
+<div class="hero-wrapper fc-no-print">
+    <div class="fc-hero fc-hero-slim">
+        <div class="fc-hero-inner">
+            <div class="pay-hero-row">
+                <div class="pay-hero-left">
+                    <div class="pay-hero-crumb">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                            <circle cx="9" cy="7" r="4"/>
+                            <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>
+                        </svg>
+                        <span>البيانات الأساسية · الشركاء والأطراف</span>
+                    </div>
+                    <h1 class="fc-hero-title fc-hero-title-slim">كشف حساب العميل</h1>
+                    <span class="pay-hero-sub">@(_head is not null ? $"{_head.NameAr} · {_head.CustomerCode}" : "البيان المالي المفصل وتراكم الأرصدة")</span>
+                </div>
+                <div class="pay-hero-right">
+                    @if (_stmt is not null)
+                    {
+                        <span class="pay-hero-chip">الرصيد الحالي: <strong style="color:#fff">@Money(_stmt.Closing) ج.م</strong></span>
+                    }
+                    @if (CanStatement)
+                    {
+                        <button type="button" class="pay-hero-print" @onclick="Print" title="طباعة كشف الحساب">
+                            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke-linecap="round" stroke-linejoin="round"/>
+                                <rect x="6" y="14" width="12" height="8"/>
+                            </svg>
+                            طباعة الكشف
+                        </button>
+                    }
+                    <button type="button" class="pay-hero-back" @onclick='() => Nav.NavigateTo("/customers")'>
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                        عودة إلى العملاء
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="pay-body">
+    @if (!CanStatement)
+    {
+        <div class="cl-state-box">
+            <div class="cl-state-icon perm" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4" stroke-linecap="round"/></svg>
+            </div>
+            <h3>ليس لديك صلاحية</h3>
+            <p>عرض كشف حساب العميل يحتاج صلاحية CUSTOMER.STATEMENT.</p>
+        </div>
+    }
+    else
+    {
+        @* ترويسة الطباعة فقط — لا تظهر على الشاشة *@
+        <div class="stmt-print-head">
+            <div class="stmt-print-co">@_co.DisplayName</div>
+            <div class="stmt-print-title">كشف حساب عميل</div>
+            <div class="stmt-print-meta">
+                <span>العميل: <strong>@(_head?.NameAr ?? _stmt?.CustomerName)</strong>@(_head is not null ? $" · الكود: {_head.CustomerCode}" : "")</span>
+                <span>الفترة: من @(_from ?? "البداية") إلى @(_to ?? "اليوم")</span>
+                <span>تاريخ الطباعة: @DateTime.Today.ToString("yyyy-MM-dd")</span>
+            </div>
+        </div>
+
+        <div class="pay-card stmt-sheet">
+            <div class="stmt-date-bar fc-no-print">
+                <div class="form-field"><label class="field-label">من تاريخ</label><input type="date" class="field-input" value="@_from" @onchange="e => _from = e.Value?.ToString()" /></div>
+                <div class="form-field"><label class="field-label">إلى تاريخ</label><input type="date" class="field-input" value="@_to" @onchange="e => _to = e.Value?.ToString()" /></div>
+                <button class="stmt-apply-btn" @onclick="LoadStatement" type="button">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6" stroke-linecap="round" stroke-linejoin="round"/><path d="M1 20v-6h6" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    عرض
+                </button>
+            </div>
+
+            @if (_loading)
+            {
+                <div style="padding:34px;text-align:center;color:#8899ae;font-size:13px">جارٍ تحميل كشف الحساب...</div>
+            }
+            else if (_stmt is null)
+            {
+                <div style="padding:34px;text-align:center;color:#8899ae;font-size:13px">تعذّر تحميل كشف الحساب — أعد المحاولة بزر «عرض».</div>
+            }
+            else
+            {
+                <div class="stmt-summary">
+                    <div class="stmt-sum-item"><div class="stmt-sum-label">الرصيد المرحل</div><div class="stmt-sum-value">@Money(_stmt.Opening) <small>ج.م</small></div></div>
+                    <div class="stmt-sum-item"><div class="stmt-sum-label">المديونية</div><div class="stmt-sum-value sum-red">@Money(_stmt.TotalDebit) <small>ج.م</small></div></div>
+                    <div class="stmt-sum-item"><div class="stmt-sum-label">المسدد</div><div class="stmt-sum-value sum-green">@Money(_stmt.TotalCredit) <small>ج.م</small></div></div>
+                    <div class="stmt-sum-item sum-total"><div class="stmt-sum-label">صافي الرصيد</div><div class="stmt-sum-value">@Money(_stmt.Closing) <small>ج.م</small></div></div>
+                </div>
+
+                <div class="pay-table-wrap">
+                    <table class="pay-table cl-table-compact stmt-table">
+                        <thead>
+                            <tr>
+                                <th class="th-start">التاريخ</th>
+                                <th class="th-start">المستند</th>
+                                <th class="th-start">البيان</th>
+                                <th>مدين</th>
+                                <th>دائن</th>
+                                <th>الرصيد الجاري</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (_stmt.Opening != 0)
+                            {
+                                <tr class="stmt-opening-row">
+                                    <td class="td-muted td-start">—</td>
+                                    <td class="td-start"><span class="pay-chip chip-gray">رصيد مرحل</span></td>
+                                    <td class="td-start">رصيد أول المدة</td>
+                                    <td class="td-money">@(_stmt.Opening > 0 ? Money(_stmt.Opening) : "—")</td>
+                                    <td class="td-money">@(_stmt.Opening < 0 ? Money(-_stmt.Opening) : "—")</td>
+                                    <td class="td-money td-bold">@Money(_stmt.Opening)</td>
+                                </tr>
+                            }
+                            @foreach (var l in _stmt.Lines)
+                            {
+                                @if (l.Kind == "OpeningBalance")
+                                {
+                                    <tr class="stmt-opening-row">
+                                        <td class="td-muted td-start">@l.Date.ToString("yyyy-MM-dd")</td>
+                                        <td class="td-start"><span class="pay-chip chip-gray">رصيد افتتاحي</span></td>
+                                        <td class="td-start"><div class="stmt-ref">رصيد افتتاحي</div><div class="stmt-desc">رصيد سابق كما في @l.Date.ToString("yyyy-MM-dd")</div></td>
+                                        <td class="td-money">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
+                                        <td class="td-money">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
+                                        <td class="td-money td-bold">@Money(l.Balance)</td>
+                                    </tr>
+                                }
+                                else
+                                {
+                                    <tr>
+                                        <td class="td-muted td-start">@l.Date.ToString("yyyy-MM-dd")</td>
+                                        <td class="td-start">
+                                            <span class="pay-chip @(l.Kind == "Invoice" ? "chip-purple" : l.Kind == "Payment" ? "chip-green" : l.Kind == "CreditNote" ? "chip-blue" : "chip-gray")">@KindAr(l.Kind)</span>
+                                            <div class="stmt-ref">@l.Ref</div>
+                                        </td>
+                                        <td class="td-start">@(l.Description ?? "—")</td>
+                                        <td class="td-money @(l.Debit > 0 ? "money-red" : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
+                                        <td class="td-money @(l.Credit > 0 ? "money-green" : "")">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
+                                        <td class="td-money td-bold">@Money(l.Balance)</td>
+                                    </tr>
+                                }
+                            }
+                            @if (_stmt.Lines.Count == 0 && _stmt.Opening == 0)
+                            {
+                                <tr><td colspan="6" style="text-align:center;color:#8899ae;padding:22px">لا توجد حركات في الفترة المحددة</td></tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr class="stmt-foot-row">
+                                <td colspan="3" class="td-start">إجمالي المدة</td>
+                                <td class="td-money">@Money(_stmt.TotalDebit)</td>
+                                <td class="td-money">@Money(_stmt.TotalCredit)</td>
+                                <td class="td-money td-bold">@Money(_stmt.Closing)</td>
+                            </tr>
+                            <tr class="stmt-foot-row stmt-closing-row">
+                                <td colspan="5" class="td-start">الرصيد الختامي المستحق على العميل</td>
+                                <td class="td-money td-bold">@Money(_stmt.Closing) ج.م</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+<style>
+    :root {
+        --fc-blue:      #1e6ef5;
+        --fc-blue-lt:   #eaf1ff;
+        --fc-green:     #16a35b;
+        --fc-green-lt:  #e9f8f0;
+        --fc-red:       #e03048;
+        --fc-red-lt:    #fff0f2;
+        --fc-amber:     #e09a10;
+        --fc-amber-lt:  #fff8e6;
+        --fc-purple:    #7c4dbd;
+        --fc-purple-lt: #f3eeff;
+        --fc-text:      #1c2c44;
+        --fc-muted:     #6b7d95;
+        --fc-border:    #dde5f0;
+        --fc-bg:        #f4f7fb;
+        --fc-card:      #ffffff;
+        --fc-radius:    14px;
+    }
+
+    /* ── Hero ── */
+    .hero-wrapper {
+        padding: 16px clamp(16px, 3vw, 40px) 0;
+        max-width: 1440px; margin: 0 auto; width: 100%;
+        box-sizing: border-box; position: relative; z-index: 1;
+    }
+    .hero-wrapper .fc-hero {
+        border-radius: 20px !important; overflow: hidden;
+        box-shadow: 0 12px 32px rgba(13, 38, 84, 0.15), 0 4px 12px rgba(13, 38, 84, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .hero-wrapper .fc-hero.fc-hero-slim { padding-top: 18px !important; padding-bottom: 22px !important; }
+
+    .pay-hero-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; }
+    .pay-hero-left { flex: 1; min-width: 200px; }
+    .pay-hero-crumb { display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: rgba(255,255,255,.55); margin-bottom: 2px; }
+    .pay-hero-sub { font-size: 13px; color: rgba(255,255,255,.55); }
+    .pay-hero-right { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+    .pay-hero-refresh {
+        width: 36px; height: 36px; border-radius: 9px;
+        display: flex; align-items: center; justify-content: center;
+        border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08);
+        color: rgba(255, 255, 255, 0.75); cursor: pointer; transition: background .15s;
+    }
+    .pay-hero-refresh:hover { background: rgba(255, 255, 255, 0.14); }
+
+    .pay-hero-print {
+        display: inline-flex; align-items: center; gap: 6px;
+        height: 36px; padding: 0 14px; border-radius: 9px;
+        border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08);
+        color: rgba(255,255,255,.85); font-family: inherit; font-size: 12px; font-weight: 700;
+        cursor: pointer; transition: background .15s;
+    }
+    .pay-hero-print:hover { background: rgba(255,255,255,.14); }
+
+    .pay-hero-add {
+        display: inline-flex; align-items: center; gap: 6px;
+        height: 36px; padding: 0 16px; border-radius: 9px;
+        border: none; background: linear-gradient(135deg, #22c55e, #16a34a);
+        color: #fff; font-family: inherit; font-size: 12px; font-weight: 800;
+        cursor: pointer; box-shadow: 0 4px 14px rgba(22,163,74,.35);
+        transition: all .15s ease;
+    }
+    .pay-hero-add:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(22,163,74,.4); }
+
+    /* ── KPIs Connected Glass Strip ── */
+    .pay-kpis-strip {
+        display: flex; align-items: stretch;
+        background: rgba(0,0,0,.15); border: 1px solid rgba(255,255,255,.10);
+        border-radius: 12px; overflow: hidden; backdrop-filter: blur(8px); margin-top: 14px;
+    }
+    .pay-kpi-item { flex: 1; display: flex; align-items: center; gap: 10px; padding: 12px 16px; }
+    .pay-kpi-div { width: 1px; background: rgba(255,255,255,.10); align-self: stretch; }
+    .pay-kpi-icon {
+        width: 36px; height: 36px; flex: 0 0 36px; border-radius: 9px;
+        display: flex; align-items: center; justify-content: center;
+    }
+    .kpi-blue  { background: rgba(30,110,245,.2); color: #93c5fd; }
+    .kpi-amber { background: rgba(234,179,8,.2);  color: #fde68a; }
+    .kpi-red   { background: rgba(239,68,68,.2);  color: #fca5a5; }
+    .kpi-green { background: rgba(34,197,94,.2);  color: #86efac; }
+
+    .pay-kpi-label { font-size: 9.5px; color: rgba(255,255,255,.5); font-weight: 600; }
+    .pay-kpi-val { font-size: 15px; font-weight: 900; color: #fff; margin-top: 2px; }
+    .pay-kpi-val small { font-size: 10px; font-weight: 600; opacity: .7; }
+    .kpi-val-amber { color: #fde68a; }
+    .kpi-val-red   { color: #fca5a5; }
+    .kpi-val-green { color: #86efac; }
+
+    /* ── Body ── */
+    .pay-body {
+        background: var(--fc-bg); min-height: calc(100vh - 180px);
+        padding: 18px clamp(16px, 3vw, 40px) 96px;
+        max-width: 1440px; width: 100%; margin: 0 auto;
+        box-sizing: border-box; position: relative; z-index: 2;
+        display: flex; flex-direction: column; gap: 14px;
+    }
+    .pay-card { background: var(--fc-card); border: 1px solid var(--fc-border); border-radius: var(--fc-radius); box-shadow: 0 2px 6px rgba(15,41,82,.04), 0 10px 30px rgba(15,41,82,.06); overflow: hidden; }
+
+    .cl-state-box {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 12px; min-height: 280px;
+        background: var(--fc-card); border: 1px solid var(--fc-border);
+        border-radius: var(--fc-radius); padding: 40px; text-align: center;
+        box-shadow: 0 4px 20px rgba(15,41,82,.06);
+    }
+    .cl-state-icon { width: 68px; height: 68px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+    .cl-state-icon.perm { background: #fff0f2; color: var(--fc-red); }
+    .cl-state-box h3 { margin: 0; font-size: 17px; font-weight: 800; color: var(--fc-text); }
+    .cl-state-box p { margin: 0; font-size: 13px; color: var(--fc-muted); }
+
+    /* ── Toolbar ── */
+    .pay-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; background: linear-gradient(180deg, #fff 0%, #fafbfd 100%); border-bottom: 1px solid #edf1f7; flex-wrap: wrap; }
+    .pay-search-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 200px; max-width: 380px; }
+    .pay-search-icon { position: absolute; right: 12px; color: #9aaabb; pointer-events: none; }
+    .pay-search-input {
+        width: 100%; height: 42px; padding: 0 36px 0 12px; border: 1px solid #d8e2f0; border-radius: 9px;
+        background: #fafcff; color: var(--fc-text); font-family: inherit; font-size: 13px; outline: none;
+        transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .pay-search-input:focus { border-color: var(--fc-blue); box-shadow: 0 0 0 3px rgba(30,110,245,.10); }
+    .pay-search-input::placeholder { color: #b0bcc8; }
+    .pay-search-clear { position: absolute; left: 10px; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; border: none; background: #edf1f7; color: #8899ae; cursor: pointer; }
+    .pay-search-clear:hover { background: #dde3ed; }
+    .pay-results-badge { display: flex; align-items: center; gap: 5px; margin-right: auto; font-size: 10.5px; color: #8899ae; font-weight: 600; white-space: nowrap; }
+    .pay-results-badge strong { color: #5a6e88; }
+
+    /* ── Tabs ── */
+    .pay-status-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; background: #f9fafd; border-bottom: 1px solid #edf1f7; overflow-x: auto; }
+    .pay-status-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: #f0f3f8; }
+    .pay-status-tab {
+        display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border: none; border-radius: 7px;
+        background: transparent; color: #6b7d95; font-family: inherit; font-size: 10.5px; font-weight: 700;
+        cursor: pointer; white-space: nowrap; transition: all .15s ease;
+    }
+    .pay-status-tab:hover:not(.active) { color: var(--fc-text); background: rgba(255,255,255,.6); }
+    .pay-status-tab.active { background: var(--fc-card); color: var(--fc-text); box-shadow: 0 1px 4px rgba(15,41,82,.10); font-weight: 800; }
+    .pay-tab-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
+    .pay-tab-count { min-width: 16px; height: 16px; border-radius: 4px; padding: 0 3px; display: flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 900; }
+    .pay-status-tab.active .pay-tab-count { background: var(--fc-blue-lt); color: var(--fc-blue); }
+    .pay-status-tab:not(.active) .pay-tab-count { background: #e4eaf3; color: #8899ae; }
+
+    .sdot-all       { background: var(--fc-blue); }
+    .sdot-posted    { background: var(--fc-green); }
+    .sdot-cancelled { background: var(--fc-red); }
+    .sdot-returned  { background: var(--fc-amber); }
+
+    /* ── Table Layout ── */
+    .pay-table-wrap { overflow-x: auto; }
+    .pay-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .pay-table thead th {
+        padding: 12px 14px; background: linear-gradient(180deg, #f7f9fc, #f0f3f8);
+        color: #4a5a74; font-size: 10.5px; font-weight: 800; text-align: center; border-bottom: 2px solid #e4eaf3; white-space: nowrap;
+    }
+    .pay-table .th-start { text-align: right; }
+    .pay-table tbody tr { border-bottom: 1px solid #f0f3f8; transition: background .12s ease; }
+    .pay-table tbody tr:last-child { border-bottom: none; }
+    .pay-table tbody tr:hover { background: #fafcff; }
+    .pay-table tbody tr.row-cancelled { opacity: .55; }
+    .pay-table tbody td { padding: 11px 12px; color: #526070; text-align: center; vertical-align: middle; }
+    .td-start { text-align: right !important; }
+    .td-muted { color: #8899ae; font-size: 11px; }
+
+    .pay-pay-cell { display: flex; align-items: center; gap: 10px; }
+    .pay-avatar { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.10); }
+    .av-posted { background: linear-gradient(135deg, #0d8a48, #16a35b); }
+    .av-returned { background: linear-gradient(135deg, #b87d08, #e09a10); }
+
+    .pay-pay-info { min-width: 0; text-align: right; }
+    .pay-customer-name { font-size: 12px; font-weight: 700; color: #344563; margin-top: 4px; }
+    .pay-cheque-tag { display: inline-flex; align-items: center; gap: 3px; font-size: 9.5px; color: #8899ae; margin-top: 3px; }
+    .cl-city { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: #8899ae; margin-inline-start: 6px; }
+    .pay-code-chip {
+        display: inline-flex; padding: 2px 8px; border-radius: 6px;
+        background: #f0f4fa; border: 1px solid #e0e8f4; font-size: 10.5px; font-weight: 800; color: var(--fc-blue);
+        font-family: "Inter", Arial, sans-serif;
+    }
+    .pay-method-tag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 6px; background: #f0f3f8; color: #6b7d95; font-size: 10.5px; font-weight: 700; border: 1px solid #dde5f0; }
+
+    .pay-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 7px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+    .pay-chip-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }
+    .chip-posted    { background: var(--fc-green-lt); color: var(--fc-green); border: 1px solid #b0e0c5; }
+    .chip-cancelled { background: var(--fc-red-lt);   color: var(--fc-red);   border: 1px solid #ffc8cf; }
+    .chip-returned  { background: var(--fc-amber-lt); color: #9a6d08;         border: 1px solid #f0d898; }
+    .chip-purple    { background: var(--fc-purple-lt); color: var(--fc-purple); border: 1px solid #d0bfef; }
+    .chip-blue      { background: var(--fc-blue-lt); color: var(--fc-blue); border: 1px solid #c0d4fb; }
+    .chip-gray      { background: #f0f3f8; color: #8899ae; border: 1px solid #dde5f0; }
+
+    .pay-actions { display: flex; align-items: center; gap: 3px; justify-content: center; }
+    .pay-act-btn { width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; border: 1px solid transparent; cursor: pointer; transition: all .15s ease; background: transparent; }
+    .act-info { color: var(--fc-blue); }
+    .act-edit { color: var(--fc-blue); }
+    .act-void { color: var(--fc-red); }
+    .act-info:hover { background: var(--fc-blue-lt); border-color: #c0d4fb; }
+    .act-edit:hover { background: var(--fc-blue-lt); border-color: #c0d4fb; }
+    .act-void:hover { background: var(--fc-red-lt);  border-color: #ffc8cf; }
+
+    .pay-confirm-void { height: 26px; padding: 0 9px; border: none; border-radius: 6px; background: linear-gradient(135deg, #e03048, #c0182e); color: #fff; font-family: inherit; font-size: 9.5px; font-weight: 800; cursor: pointer; animation: pay-pulse-del 1s ease infinite; white-space: nowrap; }
+    @@keyframes pay-pulse-del { 0%,100% { box-shadow: 0 0 0 0 rgba(224,48,72,.35); } 50% { box-shadow: 0 0 0 5px rgba(224,48,72,0); } }
+
+    /* ── Empty State Box ── */
+    .flt-empty-state-box {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        padding: 54px 32px; text-align: center; background: linear-gradient(180deg, #fafcff 0%, #f4f7fb 100%);
+        border: 2px dashed #c3d4f5; border-radius: 16px; box-sizing: border-box; margin: 18px;
+    }
+    .flt-empty-state-box.initial-state { border-style: solid; background: #fff; border-color: #e4edf8; }
+    .flt-empty-glow {
+        width: 72px; height: 72px; border-radius: 50%;
+        background: radial-gradient(circle, rgba(224, 48, 72, 0.15) 0%, rgba(224, 48, 72, 0.03) 70%);
+        border: 1px solid rgba(224, 48, 72, 0.15); color: var(--fc-red);
+        display: flex; align-items: center; justify-content: center; margin-bottom: 16px;
+        box-shadow: 0 8px 24px rgba(224, 48, 72, 0.06); position: relative;
+    }
+    .flt-empty-glow::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; border: 1px dashed rgba(224, 48, 72, 0.15); }
+    .flt-empty-glow.initial-glow {
+        background: radial-gradient(circle, rgba(30, 110, 245, 0.14) 0%, rgba(30, 110, 245, 0.02) 70%);
+        border-color: rgba(30, 110, 245, 0.14); color: var(--fc-blue);
+    }
+    .flt-empty-glow.initial-glow::after { border-color: rgba(30, 110, 245, 0.15); }
+
+    .flt-empty-title { font-size: 15px; font-weight: 800; color: var(--fc-text); margin: 0 0 8px 0; }
+    .flt-empty-sub { font-size: 12px; font-weight: 500; color: var(--fc-muted); max-width: 440px; margin: 0 0 16px 0; line-height: 1.6; }
+    .flt-empty-reset-btn {
+        display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; border-radius: 9px;
+        border: 1.5px solid var(--fc-blue); background: var(--fc-blue-lt); color: var(--fc-blue);
+        font-family: inherit; font-size: 11.5px; font-weight: 800; cursor: pointer; transition: all .15s ease;
+        box-shadow: 0 4px 12px rgba(30, 110, 245, 0.08);
+    }
+    .flt-empty-reset-btn:hover { background: var(--fc-blue); color: #fff; box-shadow: 0 6px 16px rgba(30, 110, 245, 0.2); transform: translateY(-1px); }
+
+    .pay-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 200px; color: var(--fc-muted); font-size: 12px; font-weight: 600; }
+    .pay-spinner { width: 32px; height: 32px; border: 3px solid #dde5f0; border-top-color: var(--fc-blue); border-radius: 50%; animation: pay-spin .75s linear infinite; }
+    @@keyframes pay-spin { to { transform: rotate(360deg); } }
+
+    .cl-error-box { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 40px 20px; text-align: center; }
+    .cl-error-icon { color: var(--fc-red); }
+    .cl-error-text { font-size: 13px; color: var(--fc-red); font-weight: 600; }
+    .cl-retry-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border: 1px solid var(--fc-border); border-radius: 8px; background: var(--fc-card); color: var(--fc-text); font-family: inherit; font-size: 11px; font-weight: 700; cursor: pointer; transition: all .15s ease; }
+    .cl-retry-btn:hover { background: #f0f4fa; border-color: #c0ccd8; }
+
+    .pay-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 240px; padding: 40px; text-align: center; }
+    .pay-empty-icon { width: 72px; height: 72px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #f0f4fa; color: #b0c4d8; }
+    .pay-empty-title { font-size: 15px; font-weight: 800; color: var(--fc-text); }
+    .pay-empty-sub   { font-size: 12px; color: var(--fc-muted); }
+    .cl-add-btn { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; margin-top: 6px; border: 1.5px solid var(--fc-blue); border-radius: 9px; background: var(--fc-blue-lt); color: var(--fc-blue); font-family: inherit; font-size: 12px; font-weight: 800; cursor: pointer; transition: all .15s ease; }
+    .cl-add-btn:hover { background: var(--fc-blue); color: #fff; }
+
+    /* ── Dialog / Modal Styles (svc-modal Standard) ── */
+    .svc-modal-backdrop { position: fixed; inset: 0; z-index: 1400; background: rgba(10,27,59,.62); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; animation: svc-fade .2s ease both; }
+    @@keyframes svc-fade { from { opacity: 0; } to { opacity: 1; } }
+
+    .svc-modal { width: 100%; max-width: 680px; background: #fff; border-radius: 20px; box-shadow: 0 25px 60px rgba(10,27,59,.28), 0 8px 20px rgba(10,27,59,.12); overflow: hidden; animation: svc-pop .28s cubic-bezier(.22,.9,.36,1.1) both; max-height: 92vh; display: flex; flex-direction: column; }
+    .svc-modal-sm { max-width: 480px; }
+    .svc-modal-lg { max-width: 780px; }
+    @@keyframes svc-pop { from { opacity: 0; transform: translateY(20px) scale(.96); } to { opacity: 1; transform: none; } }
+
+    .svc-modal-head { display: flex; align-items: center; gap: 14px; padding: 20px 24px; background: linear-gradient(135deg, #0A1B3B 0%, #16306B 100%); color: #fff; flex: 0 0 auto; position: relative; overflow: hidden; }
+    .svc-modal-head::before { content: ""; position: absolute; top: -50px; right: -50px; width: 200px; height: 200px; border-radius: 50%; background: radial-gradient(circle, rgba(255,128,21,.15) 0%, transparent 70%); pointer-events: none; }
+    .svc-head-icon { width: 46px; height: 46px; flex: 0 0 46px; display: flex; align-items: center; justify-content: center; border-radius: 13px; position: relative; z-index: 1; }
+    .svc-icon-create { background: rgba(27,158,94,.2); color: #6ee7b7; border: 1px solid rgba(110,231,183,.3); }
+    .stmt-icon { background: rgba(30,110,245,.2); color: #93c5fd; border: 1px solid rgba(30,110,245,.3); }
+    .svc-head-text { flex: 1; min-width: 0; position: relative; z-index: 1; }
+    .svc-head-title { font-size: 16px; font-weight: 800; color: #fff; line-height: 1.3; }
+    .svc-head-sub { font-size: 11.5px; color: rgba(255,255,255,.62); margin-top: 3px; }
+    .svc-head-close { width: 34px; height: 34px; flex: 0 0 34px; display: flex; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,.15); border-radius: 9px; background: rgba(255,255,255,.06); color: rgba(255,255,255,.7); cursor: pointer; transition: all .15s; position: relative; z-index: 1; }
+    .svc-head-close:hover { background: rgba(255,255,255,.14); color: #fff; transform: rotate(90deg); }
+
+    .svc-banner { display: flex; align-items: center; gap: 10px; padding: 12px 20px; flex: 0 0 auto; font-size: 12.5px; font-weight: 600; }
+    .svc-banner-ok { background: #e9f8f0; color: #0e7a43; border-bottom: 1px solid #b5e8d0; }
+    .svc-banner-err { background: #fff0f2; color: #D64545; border-bottom: 1px solid #ffc8cf; }
+    .svc-banner-x { background: none; border: none; color: inherit; opacity: .5; cursor: pointer; display: flex; }
+    .svc-modal-body { flex: 1 1 auto; overflow-y: auto; padding: 0; }
+
+    .sp-alert-box-warning { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 9px; background: var(--fc-amber-lt); border: 1px solid #fde68a; color: #92400e; font-size: 12px; font-weight: 600; }
+
+    .portal-create-section { margin-bottom: 16px; }
+    .section-label { font-size: 12px; font-weight: 800; color: #344258; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid #edf1f7; }
+    .portal-create-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+
+    .form-field { display: flex; flex-direction: column; gap: 5px; }
+    .field-label { font-size: 11px; font-weight: 800; color: #344258; }
+    .field-input { height: 38px; width: 100%; border: 1px solid #d8e2f0; border-radius: 8px; background: #fafcff; color: var(--fc-text); font-family: inherit; font-size: 12px; padding: 0 10px; outline: none; transition: border-color .15s ease, box-shadow .15s ease; }
+    .field-input:focus { border-color: var(--fc-blue); box-shadow: 0 0 0 3px rgba(30,110,245,.10); }
+
+    .portal-create-btn {
+        display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px;
+        border: none; border-radius: 8px; background: linear-gradient(135deg, #16a35b, #0d8a48);
+        color: #fff; font-family: inherit; font-size: 12px; font-weight: 800; cursor: pointer;
+        box-shadow: 0 3px 10px rgba(22,163,91,.25); transition: all .15s ease; white-space: nowrap;
+    }
+    .portal-create-btn:hover:not(:disabled) { transform: translateY(-1px); }
+    .portal-create-btn:disabled { opacity: .6; cursor: not-allowed; }
+
+    .new-token-box { margin-top: 14px; padding: 14px 16px; border-radius: 10px; background: linear-gradient(135deg, #e9f8f0, #d8f0e4); border: 1px solid #b0e0c5; }
+    .new-token-head { display: flex; align-items: center; gap: 8px; color: var(--fc-green); margin-bottom: 8px; font-size: 12.5px; }
+    .new-token-url { font-size: 11px; color: #3a6e50; word-break: break-all; line-height: 1.5; padding: 8px; background: rgba(255,255,255,.6); border-radius: 7px; margin-bottom: 8px; }
+    .copy-link-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border: 1px solid #b0e0c5; border-radius: 7px; background: #fff; color: var(--fc-green); font-family: inherit; font-size: 11px; font-weight: 700; cursor: pointer; transition: all .12s ease; }
+    .copy-link-btn:hover { background: var(--fc-green); color: #fff; }
+
+    .cl-table-compact tbody td { padding: 9px 12px; font-size: 12px; }
+    .cl-table-compact thead th { padding: 9px 12px; font-size: 10px; }
+    .cl-table-empty { padding: 30px; text-align: center; color: #99aabb; font-size: 12px; font-weight: 600; }
+    .cl-revoke-btn { height: 26px; padding: 0 10px; border: 1px solid #ffc8cf; border-radius: 6px; background: var(--fc-red-lt); color: var(--fc-red); font-family: inherit; font-size: 10px; font-weight: 800; cursor: pointer; transition: all .12s ease; }
+    .cl-revoke-btn:hover { background: var(--fc-red); color: #fff; }
+
+    .stmt-date-bar { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .stmt-date-bar .form-field { min-width: 140px; }
+    .stmt-apply-btn { display: inline-flex; align-items: center; gap: 5px; height: 38px; padding: 0 14px; border: 1px solid var(--fc-blue); border-radius: 8px; background: var(--fc-blue-lt); color: var(--fc-blue); font-family: inherit; font-size: 11px; font-weight: 800; cursor: pointer; transition: all .12s ease; }
+    .stmt-apply-btn:hover { background: var(--fc-blue); color: #fff; }
+    .stmt-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    .stmt-sum-item { padding: 12px 14px; border-radius: 10px; background: #f5f7fa; border: 1px solid #e4eaf3; text-align: center; }
+    .stmt-sum-item.sum-total { background: var(--fc-blue-lt); border-color: #c0d4fb; }
+    .stmt-sum-label { font-size: 10px; font-weight: 700; color: #8899ae; }
+    .stmt-sum-value { font-family: "Inter", Arial, sans-serif; font-size: 15px; font-weight: 900; color: var(--fc-text); margin-top: 4px; }
+    .sum-red   { color: var(--fc-red); }
+    .sum-green { color: var(--fc-green); }
+    .stmt-ref  { font-size: 12px; font-weight: 700; color: #1c2c44; }
+    .stmt-desc { font-size: 10px; color: #8899ae; margin-top: 2px; }
+    .td-money { font-family: "Inter", Arial, sans-serif; font-weight: 600; }
+    .money-red   { color: var(--fc-red); }
+    .money-green { color: var(--fc-green); }
+    .td-bold { font-weight: 900; color: var(--fc-text); }
+
+    .svc-modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 20px; background: linear-gradient(180deg, #fafbfd 0%, #f4f6fb 100%); border-top: 1px solid #edf1f7; flex: 0 0 auto; }
+    .svc-foot-right { margin-right: auto; display: flex; align-items: center; gap: 8px; }
+    .svc-btn-cancel { height: 38px; padding: 0 16px; border: 1.5px solid #d8e2f0; border-radius: 9px; background: #fff; color: #6B7A8F; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: all .15s; }
+    .svc-btn-cancel:hover { background: #f0f4fa; color: #1A2332; border-color: #c0ccd8; }
+    .svc-btn-save { display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 22px; border: none; border-radius: 10px; background: linear-gradient(135deg, #0B56DF, #083CA8); color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 12px rgba(11,86,223,.28); transition: all .18s; }
+    .svc-btn-save:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(11,86,223,.4); }
+    .svc-btn-save:disabled { opacity: .6; cursor: not-allowed; }
+    .svc-spinner { width: 15px; height: 15px; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; border-radius: 50%; animation: cl-spin .7s linear infinite; }
+
+    /* ── Import Modal Elements ── */
+    .cl-import-steps { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; background: linear-gradient(135deg, #f5f8ff, #eef3fb); border: 1px solid #dce7f8; border-radius: 12px; }
+    .cl-step { display: flex; align-items: center; gap: 8px; flex: 1; }
+    .cl-step-n { width: 28px; height: 28px; flex: 0 0 28px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--fc-blue); color: #fff; font-size: 12px; font-weight: 900; }
+    .cl-step-text { font-size: 11.5px; font-weight: 700; color: #344258; }
+    .cl-import-upload { display: flex; justify-content: center; }
+    .cl-upload-area { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px 60px; border: 2px dashed #c8d8f0; border-radius: 14px; background: #fafcff; cursor: pointer; transition: all .2s ease; text-align: center; }
+    .cl-upload-area:hover { border-color: var(--fc-blue); background: var(--fc-blue-lt); }
+    .cl-upload-text { font-size: 13px; font-weight: 700; color: var(--fc-muted); }
+    .cl-import-result { display: flex; align-items: center; gap: 16px; padding: 14px 18px; background: #f5f8fb; border: 1px solid #e4eaf3; border-radius: 10px; }
+    .cl-result-success { display: flex; align-items: center; gap: 6px; color: var(--fc-green); font-size: 13px; font-weight: 800; }
+    .cl-result-failed { display: flex; align-items: center; gap: 6px; color: var(--fc-red); font-size: 13px; font-weight: 800; }
+    .cl-import-errors { padding: 14px 18px; background: var(--fc-red-lt); border: 1px solid #ffc8cf; border-radius: 10px; }
+    .cl-errors-title { font-size: 12px; font-weight: 800; color: #b02040; margin-bottom: 8px; }
+    .cl-errors-list { margin: 0; padding-right: 18px; font-size: 11.5px; color: var(--fc-red); line-height: 1.6; }
+
+    /* ── Precise Scoped FAB ── */
+    .glow-fab-wrap { position: fixed; left: 28px; bottom: 28px; z-index: 1299; width: 60px; height: 60px; }
+    .glow-fab-container { position: relative; z-index: 2; width: 60px; height: 60px; }
+    .glow-fab-btn {
+        position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+        width: 58px; height: 58px; border-radius: 50%;
+        background: linear-gradient(135deg, #1e6ef5, #0d47a1);
+        border: 2.5px solid #fbbf24; color: #fff; cursor: pointer;
+        display: flex; align-items: center; justify-content: center;
+        box-shadow: 0 4px 16px rgba(30, 110, 245, .4); transition: transform .2s; z-index: 2;
+    }
+    .glow-fab-btn:hover { transform: translate(-50%, -50%) scale(1.05); }
+    .glow-fab-icon { transition: transform .3s; }
+    .glow-fab-wrap.is-open .glow-fab-icon { transform: rotate(130deg); }
+
+    .glow-halo, .glow-ring { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; }
+    .glow-halo { width: 58px; height: 58px; background: radial-gradient(circle, rgba(30, 110, 245, .3) 0%, transparent 70%); animation: glow-breath 2s ease-in-out infinite; }
+    .glow-ring { width: 58px; height: 58px; border: 2px solid rgba(30, 110, 245, .4); animation: glow-expand 2s ease-out infinite; }
+    .glow-ring-2 { animation-delay: .3s; }
+    .glow-ring-3 { animation-delay: .6s; }
+    @@keyframes glow-breath { 0%, 100% { opacity: .5; transform: translate(-50%, -50%) scale(1); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); } }
+    @@keyframes glow-expand { 0% { opacity: .8; transform: translate(-50%, -50%) scale(1); border-width: 3px; } 100% { opacity: 0; transform: scale(2.2); border-width: 1px; } }
+
+    .glow-fab-menu { position: absolute; bottom: 74px; left: 0; z-index: 3; display: flex; flex-direction: column; gap: 8px; opacity: 0; pointer-events: none; transform: translateY(10px); transition: opacity .2s, transform .2s; }
+    .glow-fab-wrap.is-open .glow-fab-menu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+    .glow-fab-item { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 12px; background: #fff; border: 1px solid #dde5f0; box-shadow: 0 4px 12px rgba(0, 0, 0, .1); cursor: pointer; font-size: 13px; color: #1c2c44; white-space: nowrap; }
+    .glow-fab-item:hover { background: #f4f7fb; border-color: var(--fc-blue); }
+    .glow-fab-item-ic { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; background: #eaf1ff; color: var(--fc-blue); }
+    .glow-fab-scrim { position: fixed; inset: 0; background: rgba(9, 18, 35, .45); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); z-index: 1298; }
+
+    /* ── Responsive ── */
+    @@media (max-width: 992px) {
+        .pay-kpis-strip { flex-wrap: wrap; }
+        .pay-kpi-item { flex: 0 0 50%; }
+        .pay-kpi-div:nth-child(4) { display: none; }
+        .portal-create-grid { grid-template-columns: 1fr 1fr; }
+        .stmt-summary { grid-template-columns: repeat(2, 1fr); }
+    }
+    @@media (max-width: 900px) {
+        .pay-toolbar { flex-direction: column; align-items: stretch; gap: 10px; }
+        .pay-search-wrap { width: 100% !important; max-width: 100%; }
+    }
+    @@media (max-width: 768px) {
+        .pay-hero-row { flex-direction: column; align-items: flex-start; }
+        .pay-hero-right { width: 100%; justify-content: flex-start; }
+        .pay-kpi-item { flex: 0 0 100%; }
+        .pay-kpi-div { display: none; }
+    }
+    @@media (max-width: 680px) {
+        .pay-body { padding: 12px 12px 90px; }
+        .pay-table { font-size: 11px; }
+        .svc-modal { max-width: 100%; border-radius: 16px; }
+        .svc-modal-head { padding: 16px 18px; gap: 10px; }
+        .glow-fab-wrap { left: 16px; bottom: 16px; }
+        .portal-create-grid { grid-template-columns: 1fr; }
+        .stmt-date-bar { flex-direction: column; }
+        .stmt-summary { grid-template-columns: 1fr 1fr; }
+    }
+    @@media (max-width: 480px) {
+        .pay-status-tabs { flex-wrap: wrap; }
+        .pay-status-tab { padding: 0 8px; font-size: 10px; }
+        .pay-tab-dot { display: none; }
+        .pay-kpis-strip { display: none; }
+    }
+    /* #106 — زر الرجوع في هيرو الصفحة */
+    .pay-hero-back {
+        display: inline-flex; align-items: center; gap: 6px;
+        height: 36px; padding: 0 14px; border-radius: 9px; cursor: pointer;
+        background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.2);
+        color: rgba(255,255,255,.85); font-family: inherit; font-size: 12px; font-weight: 700;
+        white-space: nowrap; transition: background .15s;
+    }
+    .pay-hero-back:hover { background: rgba(255,255,255,.16); }
+    .pay-hero-back svg { transform: rotate(180deg); }
+
+    /* #106 — سطر الرصيد الافتتاحي والمرحل: مميز عن حركات الفترة */
+    .stmt-opening-row td { background: #f4f7fc; font-weight: 700; }
+
+    .stmt-table tfoot td { border-top: 2px solid #dbe4f0; background: #f9fafd; font-weight: 800; }
+    .stmt-closing-row td { background: #eef3fb; color: var(--fc-text); }
+
+    /* #106 — ترويسة الطباعة: مخفية على الشاشة، تتصدر الورقة */
+    .stmt-print-head { display: none; }
+
+    @@media print {
+        .pay-body { padding: 0 !important; }
+        .stmt-sheet { box-shadow: none !important; border: 0 !important; border-radius: 0 !important; }
+        .stmt-print-head {
+            display: block; text-align: center; margin-bottom: 14px;
+            border-bottom: 2px solid #16233A; padding-bottom: 10px;
+        }
+        .stmt-print-co { font-size: 17pt; font-weight: 900; color: #16233A; }
+        .stmt-print-title { font-size: 13pt; font-weight: 800; color: #344258; margin-top: 2px; }
+        .stmt-print-meta {
+            display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+            font-size: 9.5pt; color: #526070; margin-top: 8px; text-align: right;
+        }
+        .stmt-summary { -webkit-print-color-adjust: exact; }
+        .stmt-opening-row td { -webkit-print-color-adjust: exact; }
+    }
+
+</style>
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    public class CustHead
+    {
+        public int    CustomerId   { get; set; }
+        public string CustomerCode { get; set; } = "";
+        public string NameAr       { get; set; } = "";
+    }
+
+    public class StmtLine
+    {
+        public DateTime Date        { get; set; }
+        public string   Kind        { get; set; } = "";
+        public string   Ref         { get; set; } = "";
+        public string?  Description { get; set; }
+        public decimal  Debit       { get; set; }
+        public decimal  Credit      { get; set; }
+        public decimal  Balance     { get; set; }
+    }
+
+    public class Statement
+    {
+        public string         CustomerName { get; set; } = "";
+        public decimal        Opening      { get; set; }
+        public List<StmtLine> Lines        { get; set; } = new();
+        public decimal        TotalDebit   { get; set; }
+        public decimal        TotalCredit  { get; set; }
+        public decimal        Closing      { get; set; }
+    }
+
+    private AuthUser? _user;
+    private bool CanStatement => _user?.Can("CUSTOMER.STATEMENT") ?? false;
+
+    private CompanyInfo _co = new();
+    private CustHead?   _head;
+    private Statement?  _stmt;
+    private bool        _loading = true;
+    private string?     _from;
+    private string?     _to;
+
+    private static string Money(decimal v) => v.ToString("N2");
+
+    private static string KindAr(string k) => k switch
+    {
+        "Invoice"        => "فاتورة مبيعات",
+        "CreditNote"     => "إشعار دائن",
+        "Payment"        => "سند قبض",
+        "OpeningBalance" => "رصيد افتتاحي",
+        _                => k
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await Auth.GetUserAsync();
+        if (!CanStatement) { _loading = false; return; }
+
+        _co = await Company.GetAsync();
+        _from = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1).ToString("yyyy-MM-dd");
+        _to = null;
+
+        try   { _head = await Http.GetFromJsonAsync<CustHead>($"api/customers/{Id}"); }
+        catch { _head = null; }
+
+        await LoadStatement();
+    }
+
+    private async Task LoadStatement()
+    {
+        _loading = true;
+        try
+        {
+            var url = $"api/treasury/customer-statement?customerId={Id}";
+            if (!string.IsNullOrWhiteSpace(_from)) url += "&from=" + Uri.EscapeDataString(_from);
+            if (!string.IsNullOrWhiteSpace(_to))   url += "&to="   + Uri.EscapeDataString(_to);
+            _stmt = await Http.GetFromJsonAsync<Statement>(url);
+        }
+        catch (Exception ex) { Snackbar.Add("فشل تحميل الكشف: " + ex.Message, Severity.Error); }
+        finally { _loading = false; }
+    }
+
+    private async Task Print()
+    {
+        try   { await JS.InvokeAsync<bool>("fastcom.printPage"); }
+        catch (Exception ex) { Snackbar.Add("تعذّرت الطباعة: " + ex.Message, Severity.Error); }
+    }
+}

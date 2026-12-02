@@ -1042,7 +1042,7 @@ public class ReportsController : ControllerBase
                     .Select(c => new { c.CustomerId, c.NameAr }).ToListAsync(ct))
                 .ToDictionary(x => x.CustomerId, x => x.NameAr);
 
-        return inv
+        var rows = inv
             .Where(x => x.GrandTotal - x.PaidAmount > 0)
             .GroupBy(x => x.CustomerId)
             .Select(g =>
@@ -1055,7 +1055,7 @@ public class ReportsController : ControllerBase
                 decimal Sum(Func<(decimal Bal, int? Days), bool> f) =>
                     open.Where(f).Sum(x => x.Bal);
 
-                return new CustomerAgingRow(
+                return (Id: g.Key, Row: new CustomerAgingRow(
                     names.TryGetValue(g.Key, out var n) ? n : "—",
                     open.Count,
                     Sum(x => x.Days is not null && x.Days <= 30),
@@ -1063,8 +1063,38 @@ public class ReportsController : ControllerBase
                     Sum(x => x.Days is not null && x.Days > 60 && x.Days <= 90),
                     Sum(x => x.Days is not null && x.Days > 90),
                     Sum(x => x.Days is null),
-                    open.Sum(x => x.Bal));
+                    open.Sum(x => x.Bal)));
             })
+            .ToList();
+
+        /* #106 — الرصيد الافتتاحي للعميل يدخل مجموع أعمار مديونيته في شريحة
+           «بلا تاريخ استحقاق» (لا فاتورة له ولا تاريخ استحقاق)، ويظهر العميل
+           في التقرير حتى لو لم تكن له فواتير مفتوحة. */
+        var openings = await _db.Customers.AsNoTracking()
+            .Where(c => !c.IsDeleted && c.OpeningBalance != 0)
+            .Select(c => new { c.CustomerId, c.NameAr, c.OpeningBalance })
+            .ToListAsync(ct);
+
+        foreach (var ob in openings)
+        {
+            var ix = rows.FindIndex(r => r.Id == ob.CustomerId);
+            if (ix >= 0)
+            {
+                var r = rows[ix].Row;
+                rows[ix] = (ob.CustomerId, r with
+                {
+                    NoDue   = r.NoDue + ob.OpeningBalance,
+                    Balance = r.Balance + ob.OpeningBalance
+                });
+            }
+            else
+            {
+                rows.Add((ob.CustomerId, new CustomerAgingRow(
+                    ob.NameAr, 0, 0, 0, 0, 0, ob.OpeningBalance, ob.OpeningBalance)));
+            }
+        }
+
+        return rows.Select(r => r.Row)
             .OrderByDescending(x => x.Balance)
             .ToList();
     }

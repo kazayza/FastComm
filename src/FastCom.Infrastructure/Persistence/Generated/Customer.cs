@@ -56,6 +56,13 @@ public partial class Customer
     [Column(TypeName = "decimal(19, 4)")]
     public decimal CreditLimit { get; set; }
 
+    /// <summary>#106 — الرصيد الافتتاحي (السابق) موقع الإشارة: موجب = مدين (العميل عليه لنا)، سالب = دائن (له عندنا).</summary>
+    [Column(TypeName = "decimal(18, 2)")]
+    public decimal OpeningBalance { get; set; }
+
+    /// <summary>#106 — تاريخ سريان الرصيد الافتتاحي («الرصيد كما في تاريخ»).</summary>
+    public DateOnly? OpeningBalanceDate { get; set; }
+
     public bool PortalEnabled { get; set; }
 
     [StringLength(2)]

@@ -197,11 +197,12 @@ public class DashboardController : ControllerBase
         var overLimit = await _db.Invoices.AsNoTracking()
             .Where(i => !i.IsDeleted && i.Status != "Draft" && i.Status != "Cancelled"
                         && i.Customer.CreditLimit > 0)
-            .GroupBy(i => new { i.CustomerId, i.Customer.NameAr, i.Customer.CreditLimit })
+            .GroupBy(i => new { i.CustomerId, i.Customer.NameAr, i.Customer.CreditLimit, i.Customer.OpeningBalance })
             .Select(g => new
             {
                 g.Key.CustomerId, g.Key.NameAr, g.Key.CreditLimit,
-                Open = g.Sum(x => x.GrandTotal - x.PaidAmount)
+                /* #106 — الرصيد الافتتاحي يدخل المستحق بنفس أساس التوزيعات */
+                Open = g.Sum(x => x.GrandTotal - x.PaidAmount) + g.Key.OpeningBalance
             })
             .ToListAsync(ct);
         foreach (var c in overLimit.Where(x => x.Open > x.CreditLimit).Take(take))

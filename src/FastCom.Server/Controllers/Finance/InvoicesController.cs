@@ -604,7 +604,8 @@ public class InvoicesController : ControllerBase
                         && i.Status != "Draft" && i.Status != "Cancelled")
             .SumAsync(i => (decimal?)(i.GrandTotal - i.PaidAmount), ct) ?? 0m;
 
-        var exposure = open + newInvoiceTotal;
+        /* #106 — الرصيد الافتتاحي يدخل المستحق بنفس أساس التوزيعات */
+        var exposure = open + cust.OpeningBalance + newInvoiceTotal;
         if (exposure <= cust.CreditLimit) return null;
 
         return $"تنبيه: العميل «{cust.NameAr}» تجاوز حد الائتمان — الحد {cust.CreditLimit:N0} ج.م والمستحق بعد هذه الفاتورة {exposure:N0} ج.م";

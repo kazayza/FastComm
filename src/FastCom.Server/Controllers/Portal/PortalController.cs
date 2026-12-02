@@ -178,14 +178,34 @@ public class PortalController : ControllerBase
         var rows = new List<PortalStmtLine>();
 
         // رصيد افتتاحي = كل اللي قبل from
+        // #106 — توحيد الأساس مع كشف الخزينة الداخلي: الدفعات بكامل مبلغها
+        // (حركة دفترية) مع استبعاد المحذوف ناعمًا — كان كشف البوابة يفتقد مرشح الحذف.
         var openInv = await _db.Invoices.AsNoTracking()
             .Where(i => i.CustomerId == id && !i.IsDeleted && i.InvoiceDate < f
                         && i.Status != "Draft" && i.Status != "Cancelled")
             .SumAsync(i => (decimal?)i.GrandTotal, ct) ?? 0m;
         var openPay = await _db.Payments.AsNoTracking()
-            .Where(p => p.CustomerId == id && p.Status == "Posted" && p.PaymentDate < f)
+            .Where(p => p.CustomerId == id && !p.IsDeleted && p.Status == "Posted" && p.PaymentDate < f)
             .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
         var opening = openInv - openPay;
+
+        /* #106 — الرصيد الافتتاحي المخزن على العميل بنفس معالجة الكشف الداخلي:
+           قبل المدة (أو بلا تاريخ) يُطوى في رصيد أول المدة، وداخلها يظهر سطرًا. */
+        PortalStmtLine? openingLine = null;
+        if (cust.OpeningBalance != 0)
+        {
+            if (cust.OpeningBalanceDate is null || cust.OpeningBalanceDate.Value < f)
+            {
+                opening += cust.OpeningBalance;
+            }
+            else if (cust.OpeningBalanceDate.Value <= tt)
+            {
+                openingLine = new PortalStmtLine(cust.OpeningBalanceDate.Value,
+                    "OpeningBalance", "—", "رصيد افتتاحي",
+                    cust.OpeningBalance > 0 ? cust.OpeningBalance : 0,
+                    cust.OpeningBalance < 0 ? -cust.OpeningBalance : 0, 0m);
+            }
+        }
 
         rows.AddRange(await _db.Invoices.AsNoTracking()
             .Where(i => i.CustomerId == id && !i.IsDeleted && i.InvoiceDate >= f && i.InvoiceDate <= tt
@@ -196,11 +216,14 @@ public class PortalController : ControllerBase
             .ToListAsync(ct));
 
         rows.AddRange(await _db.Payments.AsNoTracking()
-            .Where(p => p.CustomerId == id && p.Status == "Posted" && p.PaymentDate >= f && p.PaymentDate <= tt)
+            .Where(p => p.CustomerId == id && !p.IsDeleted && p.Status == "Posted" && p.PaymentDate >= f && p.PaymentDate <= tt)
             .OrderBy(p => p.PaymentDate).ThenBy(p => p.PaymentId)
             .Select(p => new PortalStmtLine(p.PaymentDate, "Payment", p.PaymentNumber,
                                             p.Notes ?? "", 0m, p.Amount, 0m))
             .ToListAsync(ct));
+
+        /* #106 — سطر الرصيد الافتتاحي أولًا حتى يستقر قبل حركات يومه عند الفرز */
+        if (openingLine is not null) rows.Insert(0, openingLine);
 
         rows = rows.OrderBy(r => r.Date).ThenBy(r => r.Ref).ToList();
         var bal = opening;

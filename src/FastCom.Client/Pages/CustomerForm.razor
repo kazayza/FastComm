@@ -534,6 +534,35 @@
                                     </div>
                                 </div>
 
+                                @* #106 — الرصيد الافتتاحي (السابق): قيمة مطلقة + اتجاه + تاريخ سريان *@
+                                <div class="form-field">
+                                    <label class="field-label" for="openingAmount">الرصيد الافتتاحي (السابق)</label>
+                                    <div class="field-input-group">
+                                        <span class="field-prefix">ج.م</span>
+                                        <input id="openingAmount" class="field-input with-prefix" type="number" min="0" step="0.01" value="@_f.OpeningAmount" @onchange="e => _f.OpeningAmount = ParseAmount(e.Value)" placeholder="0.00" />
+                                    </div>
+                                    <div class="field-hint">
+                                        <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                                            <circle cx="8" cy="8" r="6"/>
+                                            <path d="M8 5v3M8 11h.01" stroke-linecap="round"/>
+                                        </svg>
+                                        رصيد العميل قبل بدء العمل على النظام — يدخل في كشف الحساب والمستحق وأعمار المديونية
+                                    </div>
+                                </div>
+
+                                <div class="form-field">
+                                    <label class="field-label" for="openingDirection">اتجاه الرصيد الافتتاحي</label>
+                                    <select id="openingDirection" class="field-input" @bind="_f.OpeningDirection">
+                                        <option value="Debit">عليه لنا (مدين)</option>
+                                        <option value="Credit">له عندنا (دائن)</option>
+                                    </select>
+                                </div>
+
+                                <div class="form-field">
+                                    <label class="field-label" for="openingDate">الرصيد كما في تاريخ</label>
+                                    <input id="openingDate" class="field-input" type="date" value="@_f.OpeningDate" @onchange="e => _f.OpeningDate = e.Value?.ToString()" />
+                                </div>
+
                             </div>
 
                             @* ── بوابة الوصول التفاعلية ── *@
@@ -1650,6 +1679,10 @@
         public string? AddressAr          { get; set; }
         public string? CityAr             { get; set; }
         public decimal CreditLimit        { get; set; }
+        /* #106 — الرصيد الافتتاحي: قيمة مطلقة واتجاه وتاريخ، تُركَّب موقعًا عند الحفظ */
+        public decimal OpeningAmount      { get; set; }
+        public string  OpeningDirection   { get; set; } = "Debit";
+        public string? OpeningDate        { get; set; }
         public bool    PortalEnabled      { get; set; }
         public int?    SupplierId         { get; set; }
     }
@@ -1669,6 +1702,9 @@
         public string? AddressAr          { get; set; }
         public string? CityAr             { get; set; }
         public decimal CreditLimit        { get; set; }
+        /* #106 — الرصيد الافتتاحي كما يرجع من الخادم (موقع الإشارة + تاريخه) */
+        public decimal OpeningBalance     { get; set; }
+        public string? OpeningBalanceDate { get; set; }
         public bool    PortalEnabled      { get; set; }
         public bool    IsActive           { get; set; }
         public int?    SupplierId         { get; set; }
@@ -1713,6 +1749,10 @@
             AddressAr          = d.AddressAr,
             CityAr             = d.CityAr,
             CreditLimit        = d.CreditLimit,
+            /* #106 — فك الرصيد الافتتاحي الموقع إلى قيمة مطلقة واتجاه */
+            OpeningAmount      = Math.Abs(d.OpeningBalance),
+            OpeningDirection   = d.OpeningBalance < 0 ? "Credit" : "Debit",
+            OpeningDate        = d.OpeningBalanceDate,
             PortalEnabled      = d.PortalEnabled,
             SupplierId         = d.SupplierId
         };
@@ -1876,6 +1916,11 @@
                 addressAr          = _f.AddressAr,
                 cityAr             = _f.CityAr,
                 creditLimit        = _f.CreditLimit,
+                /* #106 — تركيب الرصيد الافتتاحي موقعًا؛ الصفر يمسح الاتجاه والتاريخ */
+                openingBalance     = _f.OpeningAmount <= 0 ? 0m
+                                     : (_f.OpeningDirection == "Credit" ? -_f.OpeningAmount : _f.OpeningAmount),
+                openingBalanceDate = _f.OpeningAmount <= 0 || string.IsNullOrWhiteSpace(_f.OpeningDate)
+                                     ? null : _f.OpeningDate,
                 portalEnabled      = _f.PortalEnabled,
                 supplierId         = _f.SupplierId
             };

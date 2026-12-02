@@ -33,18 +33,24 @@ public class CustomersController : ControllerBase
     public record CustomerListItemDto(
         int CustomerId, string CustomerCode, string CustomerType, string NameAr,
         string? Phone, string? TaxNumber, string? CityAr, bool IsActive, decimal CreditLimit,
-        bool PortalEnabled);
+        bool PortalEnabled,
+        /* #106 — الرصيد الافتتاحي (القائمة تحمل حقولًا مالية أصلًا: حد الائتمان) */
+        decimal OpeningBalance = 0, DateOnly? OpeningBalanceDate = null);
 
     public record CustomerDetailDto(
         int CustomerId, string CustomerCode, string CustomerType, string NameAr, string? NameEn,
         string? TaxNumber, string? NationalId, string? CommercialRegister, string? Phone, string? Email,
         string? AddressAr, string? CityAr, decimal CreditLimit, bool PortalEnabled, bool IsActive,
-        DateTime CreatedAt);
+        DateTime CreatedAt,
+        /* #106 — الرصيد الافتتاحي موقع الإشارة + تاريخ سريانه */
+        decimal OpeningBalance = 0, DateOnly? OpeningBalanceDate = null);
 
     public record CustomerUpsertRequest(
         string CustomerType, string NameAr, string? NameEn, string? TaxNumber, string? NationalId,
         string? CommercialRegister, string? Phone, string? Email, string? AddressAr, string? CityAr,
-        decimal CreditLimit, bool PortalEnabled);
+        decimal CreditLimit, bool PortalEnabled,
+        /* #106 — الرصيد الافتتاحي موقع الإشارة (موجب مدين / سالب دائن) + تاريخه */
+        decimal OpeningBalance = 0, DateOnly? OpeningBalanceDate = null);
 
     // ═══════════════ LIST ═══════════════
 
@@ -57,7 +63,8 @@ public class CustomersController : ControllerBase
             .OrderByDescending(c => c.CustomerId)
             .Select(c => new CustomerListItemDto(
                 c.CustomerId, c.CustomerCode, c.CustomerType, c.NameAr,
-                c.Phone, c.TaxNumber, c.CityAr, c.IsActive, c.CreditLimit, c.PortalEnabled))
+                c.Phone, c.TaxNumber, c.CityAr, c.IsActive, c.CreditLimit, c.PortalEnabled,
+                c.OpeningBalance, c.OpeningBalanceDate))
             .ToListAsync(ct);
 
         return Ok(rows);
@@ -75,7 +82,8 @@ public class CustomersController : ControllerBase
         return Ok(new CustomerDetailDto(
             c.CustomerId, c.CustomerCode, c.CustomerType, c.NameAr, c.NameEn,
             c.TaxNumber, c.NationalId, c.CommercialRegister, c.Phone, c.Email,
-            c.AddressAr, c.CityAr, c.CreditLimit, c.PortalEnabled, c.IsActive, c.CreatedAt));
+            c.AddressAr, c.CityAr, c.CreditLimit, c.PortalEnabled, c.IsActive, c.CreatedAt,
+            c.OpeningBalance, c.OpeningBalanceDate));
     }
 
     // ═══════════════ CREATE ═══════════════
@@ -113,6 +121,8 @@ public class CustomersController : ControllerBase
             AddressAr      = Blank(req.AddressAr),
             CityAr         = Blank(req.CityAr),
             CreditLimit    = req.CreditLimit,
+            OpeningBalance = req.OpeningBalance,
+            OpeningBalanceDate = req.OpeningBalanceDate,
             PortalEnabled  = req.PortalEnabled,
             IsActive       = true,
             CreatedBy      = CurrentUserId()
@@ -148,6 +158,8 @@ public class CustomersController : ControllerBase
         c.AddressAr      = Blank(req.AddressAr);
         c.CityAr         = Blank(req.CityAr);
         c.CreditLimit    = req.CreditLimit;
+        c.OpeningBalance = req.OpeningBalance;
+        c.OpeningBalanceDate = req.OpeningBalanceDate;
         c.PortalEnabled  = req.PortalEnabled;
         c.UpdatedAt      = DateTime.UtcNow;
         c.UpdatedBy      = CurrentUserId();
