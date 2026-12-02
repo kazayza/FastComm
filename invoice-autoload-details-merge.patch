@@ -1,0 +1,1160 @@
+diff --git a/src/FastCom.Client/Pages/InvoiceDetails.razor b/src/FastCom.Client/Pages/InvoiceDetails.razor
+new file mode 100644
+index 0000000..1323b1d
+--- /dev/null
++++ b/src/FastCom.Client/Pages/InvoiceDetails.razor
+@@ -0,0 +1,859 @@
++@page "/invoices/{Id:long}"
++@attribute [Authorize]
++@using System.Net.Http.Json
++@using FastCom.Client.Auth
++@inject HttpClient Http
++@inject AuthService Auth
++@inject NavigationManager Nav
++@inject ISnackbar Snackbar
++
++<PageTitle>تفاصيل الفاتورة — فاست كوم</PageTitle>
++
++
++@* ═══════════════════════════════════════════
++   #105 — صفحة تفاصيل فاتورة كاملة (قراءة): نفس محتوى نافذة تفاصيل
++   القائمة (بنود + عمليات مرتبطة + دفعات مخصصة + تقدم التحصيل)
++   لكن في صفحة بعنوان وإجراءات (طباعة / تعديل / تحصيل).
++   HERO — نفس عائلة شاشات الفواتير: .hero-wrapper › .fc-hero.fc-hero-slim
++═══════════════════════════════════════════ *@
++<div class="hero-wrapper">
++    <div class="fc-hero fc-hero-slim">
++        <div class="fc-hero-inner">
++            <div class="doc-hero-row">
++                <div class="doc-hero-left">
++                    <div class="doc-hero-crumb">
++                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none"
++                             stroke="currentColor" stroke-width="2" aria-hidden="true">
++                            <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
++                            <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" stroke-linecap="round"/>
++                        </svg>
++                        <span>المالية · فواتير العملاء · تفاصيل فاتورة</span>
++                    </div>
++                    <h1 class="fc-hero-title">@(_detail?.Invoice.InvoiceNumber ?? "تفاصيل الفاتورة")</h1>
++                    <p class="fc-hero-sub">
++                        @if (_detail is not null)
++                        {
++                            <span>@_detail.Invoice.CustomerName · @_detail.Invoice.InvoiceDate</span>
++                        }
++                        else
++                        {
++                            <span>عرض كامل للفاتورة: البنود والعمليات المرتبطة والدفعات المخصصة وتقدم التحصيل</span>
++                        }
++                    </p>
++                </div>
++                <div class="doc-hero-right invd-hero-actions">
++                    @if (_detail is not null)
++                    {
++                        @if (CanPrint)
++                        {
++                            <button class="invd-hero-btn invd-hero-btn-primary"
++                                    @onclick='() => Nav.NavigateTo($"/invoices/print/{Id}")'>
++                                <svg viewBox="0 0 24 24" width="14" height="14"
++                                     fill="none" stroke="currentColor" stroke-width="2">
++                                    <polyline points="6 9 6 2 18 2 18 9"/>
++                                    <path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"/>
++                                    <rect x="6" y="14" width="12" height="8"/>
++                                </svg>
++                                طباعة
++                            </button>
++                        }
++                        @if ((_detail.Invoice.Status is "Draft" or "Approved") && CanEdit)
++                        {
++                            <button class="invd-hero-btn"
++                                    @onclick='() => Nav.NavigateTo($"/invoices/new/{Id}")'>
++                                <svg viewBox="0 0 24 24" width="14" height="14"
++                                     fill="none" stroke="currentColor" stroke-width="2">
++                                    <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/>
++                                    <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
++                                </svg>
++                                تعديل
++                            </button>
++                        }
++                        @* التحصيل بيتم من شاشة المدفوعات (دفعة عميل بتتوزع على فواتيره
++                           المفتوحة) — الزر بينقل لها لما يكون فيه متبقي مستحق *@
++                        @if (_detail.Invoice.Due > 0 &&
++                             (_detail.Invoice.Status is "Approved" or "Issued" or "Sent"))
++                        {
++                            <button class="invd-hero-btn"
++                                    @onclick='() => Nav.NavigateTo("/payments")'>
++                                <svg viewBox="0 0 24 24" width="14" height="14"
++                                     fill="none" stroke="currentColor" stroke-width="2">
++                                    <rect x="2" y="7" width="20" height="14" rx="2"/>
++                                    <path d="M16 7V5a2 2 0 00-4 0v2M8 7V5a2 2 0 00-4 0v2"/>
++                                    <circle cx="12" cy="14" r="2"/>
++                                </svg>
++                                تسجيل تحصيل
++                            </button>
++                        }
++                    }
++                    <button class="invd-hero-btn invd-back-btn"
++                            @onclick='() => Nav.NavigateTo("/invoices")'>
++                        <svg viewBox="0 0 24 24" width="14" height="14"
++                             fill="none" stroke="currentColor" stroke-width="2">
++                            <path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/>
++                        </svg>
++                        رجوع للفواتير
++                    </button>
++                </div>
++            </div>
++        </div>
++    </div>
++</div>
++
++
++@* ═══ الجسم — .doc-body (نفس عرض الهيرو) ═══ *@
++<div class="doc-body">
++
++    @if (!CanView)
++    {
++        <div class="inv-state-box">
++            <div class="inv-state-icon perm" aria-hidden="true">
++                <svg viewBox="0 0 24 24" width="34" height="34"
++                     fill="none" stroke="currentColor" stroke-width="1.7">
++                    <rect x="3" y="11" width="18" height="11" rx="2"/>
++                    <path d="M7 11V7a5 5 0 0110 0v4" stroke-linecap="round"/>
++                </svg>
++            </div>
++            <h3>ليس لديك صلاحية</h3>
++            <p>ليس لديك صلاحية عرض الفواتير</p>
++        </div>
++    }
++    else if (_loading)
++    {
++        <div class="inv-state-box">
++            <h3>جارٍ تحميل الفاتورة...</h3>
++        </div>
++    }
++    else if (_detail is null)
++    {
++        <div class="inv-state-box">
++            <div class="inv-state-icon perm" aria-hidden="true">
++                <svg viewBox="0 0 24 24" width="34" height="34"
++                     fill="none" stroke="currentColor" stroke-width="1.7">
++                    <circle cx="12" cy="12" r="10"/>
++                    <path d="M15 9l-6 6M9 9l6 6" stroke-linecap="round"/>
++                </svg>
++            </div>
++            <h3>الفاتورة غير موجودة</h3>
++            <p>تعذر العثور على الفاتورة المطلوبة</p>
++        </div>
++    }
++    else
++    {
++        <div class="invd-card">
++
++            @* ── ترويسة التفاصيل (نفس ترويسة نافذة القائمة) ── *@
++            <div class="invd-head">
++                <div class="@DetailIconClass(_detail.Invoice.Status)"
++                     aria-hidden="true">
++                    <svg viewBox="0 0 24 24" width="22" height="22"
++                         fill="none" stroke="currentColor" stroke-width="2">
++                        <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
++                        <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" stroke-linecap="round"/>
++                    </svg>
++                </div>
++                <div style="flex:1; min-width:0">
++                    <div class="invd-title-row">
++                        <span class="invd-title">@_detail.Invoice.InvoiceNumber</span>
++                        @if (_detail.Invoice.DocumentTypeCode == "CreditNote")
++                        {
++                            <span class="inv-credit-badge">إشعار دائن</span>
++                        }
++                        <span class="inv-chip @StatusChipClass(_detail.Invoice.Status)">
++                            <span class="inv-chip-dot @StatusDotClass(_detail.Invoice.Status)"
++                                  aria-hidden="true"></span>
++                            @StatusAr(_detail.Invoice.Status)
++                        </span>
++                        <span class="inv-chip @PayChipClass(_detail.Invoice.PaymentStatus)">
++                            <span class="inv-chip-dot @PayDotClass(_detail.Invoice.PaymentStatus)"
++                                  aria-hidden="true"></span>
++                            @PayAr(_detail.Invoice.PaymentStatus)
++                        </span>
++                    </div>
++                    <div class="inv-detail-meta">
++                        <span class="inv-detail-meta-tag">
++                            <svg viewBox="0 0 16 16" width="11" height="11"
++                                 fill="none" stroke="currentColor" stroke-width="1.8"
++                                 aria-hidden="true">
++                                <path d="M13 14v-1a3 3 0 00-3-3H6a3 3 0 00-3 3v1"/>
++                                <circle cx="8" cy="5" r="3"/>
++                            </svg>
++                            @_detail.Invoice.CustomerName
++                        </span>
++                        <span class="inv-detail-meta-tag">
++                            @_detail.Invoice.InvoiceDate
++                        </span>
++                        @if (_detail.Invoice.CustomerTaxNumber is not null)
++                        {
++                            <span class="inv-detail-meta-tag">ر.ض @_detail.Invoice.CustomerTaxNumber</span>
++                        }
++                        @if (_detail.Invoice.CurrencyCode != "EGP")
++                        {
++                            <span class="inv-detail-meta-tag">@_detail.Invoice.CurrencyCode</span>
++                        }
++                    </div>
++                </div>
++            </div>
++
++            @* ── Summary Cards ── *@
++            <div class="inv-detail-summary">
++                <div class="inv-detail-card">
++                    <div class="detail-card-ring ring-subtotal" aria-hidden="true">
++                        <svg viewBox="0 0 24 24" width="18" height="18"
++                             fill="none" stroke="currentColor" stroke-width="2">
++                            <line x1="12" y1="1" x2="12" y2="23"/>
++                            <path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/>
++                        </svg>
++                    </div>
++                    <div>
++                        <div class="detail-card-label">قبل الضريبة</div>
++                        <div class="detail-card-val">@Money(_detail.Invoice.SubTotal)</div>
++                    </div>
++                </div>
++                <div class="inv-detail-card">
++                    <div class="detail-card-ring ring-discount" aria-hidden="true">
++                        <svg viewBox="0 0 24 24" width="18" height="18"
++                             fill="none" stroke="currentColor" stroke-width="2">
++                            <path d="M19 5L5 19M9 6.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM20 17.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z"/>
++                        </svg>
++                    </div>
++                    <div>
++                        <div class="detail-card-label">الخصم</div>
++                        <div class="detail-card-val discount-val">@Money(_detail.Invoice.DiscountTotal)</div>
++                    </div>
++                </div>
++                <div class="inv-detail-card">
++                    <div class="detail-card-ring ring-tax" aria-hidden="true">
++                        <svg viewBox="0 0 24 24" width="18" height="18"
++                             fill="none" stroke="currentColor" stroke-width="2">
++                            <path d="M20 12V22H4V12M22 7H2v5h20V7zM12 22V7M12 7H7.5a2.5 2.5 0 010-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 000-5C13 2 12 7 12 7z"/>
++                        </svg>
++                    </div>
++                    <div>
++                        <div class="detail-card-label">الضريبة</div>
++                        <div class="detail-card-val">@Money(_detail.Invoice.TaxTotal)</div>
++                    </div>
++                </div>
++                <div class="inv-detail-card card-grand">
++                    <div class="detail-card-ring ring-grand" aria-hidden="true">
++                        <svg viewBox="0 0 24 24" width="18" height="18"
++                             fill="none" stroke="currentColor" stroke-width="2">
++                            <rect x="1" y="4" width="22" height="16" rx="2"/>
++                            <path d="M1 10h22"/>
++                        </svg>
++                    </div>
++                    <div>
++                        <div class="detail-card-label">الإجمالي</div>
++                        <div class="detail-card-val grand-val">@Money(_detail.Invoice.GrandTotal)</div>
++                    </div>
++                </div>
++                <div class="inv-detail-card @(_detail.Invoice.Due > 0 ? "card-due" : "card-paid")">
++                    <div class="detail-card-ring @(_detail.Invoice.Due > 0 ? "ring-due" : "ring-paid")"
++                         aria-hidden="true">
++                        @if (_detail.Invoice.Due > 0)
++                        {
++                            <svg viewBox="0 0 24 24" width="18" height="18"
++                                 fill="none" stroke="currentColor" stroke-width="2">
++                                <circle cx="12" cy="12" r="10"/>
++                                <path d="M12 8v4M12 16h.01" stroke-linecap="round"/>
++                            </svg>
++                        }
++                        else
++                        {
++                            <svg viewBox="0 0 24 24" width="18" height="18"
++                                 fill="none" stroke="currentColor" stroke-width="2">
++                                <path d="M22 11.08V12a10 10 0 11-5.93-9.14" stroke-linecap="round"/>
++                                <path d="M22 4L12 14.01l-3-3" stroke-linecap="round" stroke-linejoin="round"/>
++                            </svg>
++                        }
++                    </div>
++                    <div>
++                        <div class="detail-card-label">المتبقي</div>
++                        <div class="detail-card-val @(_detail.Invoice.Due > 0 ? "due-val" : "paid-val")">
++                            @Money(_detail.Invoice.Due)
++                        </div>
++                    </div>
++                </div>
++            </div>
++
++            @* Progress bar التحصيل *@
++            @{
++                var detailPaidPct = _detail.Invoice.GrandTotal > 0
++                    ? (double)(_detail.Invoice.PaidAmount / _detail.Invoice.GrandTotal * 100)
++                    : 0;
++            }
++            <div class="inv-detail-progress">
++                <div class="inv-det-prog-bar">
++                    <div class="inv-det-prog-fill @(_detail.Invoice.PaymentStatus == "Paid" ? "fill-paid" : "fill-partial")"
++                         style="width:@Math.Min(detailPaidPct, 100)%">
++                    </div>
++                </div>
++                <div class="inv-det-prog-labels">
++                    <span>محصّل @Money(_detail.Invoice.PaidAmount) ج.م (@detailPaidPct.ToString("0")%)</span>
++                    <span>متبقي @Money(_detail.Invoice.Due) ج.م</span>
++                </div>
++            </div>
++
++            @* Credit Note Notice *@
++            @if (_detail.Invoice.OriginalInvoiceNumber is not null)
++            {
++                <div class="inv-credit-notice" role="status">
++                    <svg viewBox="0 0 24 24" width="18" height="18"
++                         fill="none" stroke="currentColor" stroke-width="2"
++                         aria-hidden="true">
++                        <circle cx="12" cy="12" r="10"/>
++                        <path d="M12 16v-4M12 8h.01" stroke-linecap="round"/>
++                    </svg>
++                    إشعار دائن على الفاتورة <strong>@_detail.Invoice.OriginalInvoiceNumber</strong>
++                </div>
++            }
++
++            @* ── جدول البنود ── *@
++            <div class="inv-detail-section">
++                <div class="inv-detail-section-head">
++                    <span class="inv-det-sec-title">
++                        <svg viewBox="0 0 24 24" width="15" height="15"
++                             fill="none" stroke="currentColor" stroke-width="2"
++                             aria-hidden="true">
++                            <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
++                            <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
++                        </svg>
++                        البنود
++                    </span>
++                    <span class="inv-det-sec-count">@_detail.Items.Count</span>
++                </div>
++                <div class="inv-items-table-wrap">
++                    <table class="inv-items-table">
++                        <thead>
++                            <tr>
++                                <th>البيان</th><th>الكمية</th><th>السعر</th>
++                                <th>الخصم</th><th>الضريبة</th><th>الإجمالي</th>
++                            </tr>
++                        </thead>
++                        <tbody>
++                            @foreach (var l in _detail.Items)
++                            {
++                                <tr>
++                                    <td class="td-desc">
++                                        <div class="item-desc">@l.Description</div>
++                                        @if (l.OperationNumber is not null)
++                                        {
++                                            <div class="item-op-tag">@l.OperationNumber</div>
++                                        }
++                                    </td>
++                                    <td class="td-num">@l.Quantity.ToString("0.###")</td>
++                                    <td class="td-num">@Money(l.UnitPrice)</td>
++                                    <td class="td-num">@Money(l.Discount)</td>
++                                    <td class="td-num">@l.TaxRate.ToString("0.##")%</td>
++                                    <td class="td-total">@Money(l.LineTotal)</td>
++                                </tr>
++                            }
++                        </tbody>
++                    </table>
++                </div>
++            </div>
++
++            @* ── العمليات ── *@
++            @if (_detail.Operations.Any())
++            {
++                <div class="inv-detail-section">
++                    <div class="inv-detail-section-head">
++                        <span class="inv-det-sec-title">
++                            <svg viewBox="0 0 24 24" width="15" height="15"
++                                 fill="none" stroke="currentColor" stroke-width="2"
++                                 aria-hidden="true">
++                                <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/>
++                            </svg>
++                            العمليات المرتبطة
++                        </span>
++                        <span class="inv-det-sec-count">@_detail.Operations.Count</span>
++                    </div>
++                    <div class="inv-detail-ops-list">
++                        @foreach (var o in _detail.Operations)
++                        {
++                            <span class="inv-op-tag">@o.OperationNumber</span>
++                        }
++                    </div>
++                </div>
++            }
++
++            @* ── الدفعات ── *@
++            @if (_detail.Allocations.Any())
++            {
++                <div class="inv-detail-section">
++                    <div class="inv-detail-section-head">
++                        <span class="inv-det-sec-title">
++                            <svg viewBox="0 0 24 24" width="15" height="15"
++                                 fill="none" stroke="currentColor" stroke-width="2"
++                                 aria-hidden="true">
++                                <rect x="2" y="7" width="20" height="14" rx="2"/>
++                                <path d="M16 7V5a2 2 0 00-4 0v2M8 7V5a2 2 0 00-4 0v2"/>
++                                <circle cx="12" cy="14" r="2"/>
++                            </svg>
++                            الدفعات المخصصة
++                        </span>
++                        <span class="inv-det-sec-count">@_detail.Allocations.Count</span>
++                    </div>
++                    <div class="inv-alloc-list">
++                        @foreach (var a in _detail.Allocations)
++                        {
++                            <div class="inv-alloc-row">
++                                <span class="inv-alloc-num">@a.PaymentNumber</span>
++                                <span class="inv-alloc-amount">@Money(a.AllocatedAmount) ج.م</span>
++                            </div>
++                        }
++                    </div>
++                </div>
++            }
++
++            @* ── الملاحظات ── *@
++            @if (_detail.Invoice.Notes is not null)
++            {
++                <div class="inv-detail-section">
++                    <div class="inv-detail-section-head">
++                        <span class="inv-det-sec-title">
++                            <svg viewBox="0 0 24 24" width="15" height="15"
++                                 fill="none" stroke="currentColor" stroke-width="2"
++                                 aria-hidden="true">
++                                <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
++                            </svg>
++                            ملاحظات
++                        </span>
++                    </div>
++                    <div class="inv-detail-notes">@_detail.Invoice.Notes</div>
++                </div>
++            }
++
++        </div>
++    }
++
++</div>
++
++
++@code {
++    [Parameter] public long Id { get; set; }
++
++    private AuthUser? _user;
++    private bool CanView  => _user?.Can("INVOICE.VIEW")  ?? false;
++    private bool CanEdit  => _user?.Can("INVOICE.EDIT")  ?? false;
++    private bool CanPrint => _user?.Can("INVOICE.PRINT") ?? false;
++
++    private Envelope? _detail;
++    private bool _loading = true;
++
++    protected override async Task OnInitializedAsync()
++    {
++        _user = await Auth.GetUserAsync();
++        if (!CanView) { _loading = false; return; }
++        try
++        {
++            _detail = await Http.GetFromJsonAsync<Envelope>($"api/invoices/{Id}");
++        }
++        catch (Exception ex) { Snackbar.Add("فشل تحميل الفاتورة: " + ex.Message, Severity.Error); }
++        finally { _loading = false; }
++    }
++
++    /* ── Helpers (نفس مساعدات قائمة الفواتير) ── */
++    private static string StatusAr(string s) => s switch
++    {
++        "Draft"     => "مسودة",   "Approved"  => "معتمدة",
++        "Issued"    => "مصدّرة",  "Sent"      => "مُرسلة",
++        "Cancelled" => "ملغية",   "Returned"  => "مرتجعة", _ => s
++    };
++
++    private static string StatusChipClass(string s) => s switch
++    {
++        "Draft"     => "inv-chip chip-s-draft",
++        "Approved"  => "inv-chip chip-s-approved",
++        "Issued"    => "inv-chip chip-s-issued",
++        "Sent"      => "inv-chip chip-s-sent",
++        "Cancelled" => "inv-chip chip-s-cancelled",
++        "Returned"  => "inv-chip chip-s-returned",
++        _           => "inv-chip chip-s-draft"
++    };
++
++    private static string StatusDotClass(string s) => s switch
++    {
++        "Draft"     => "inv-chip-dot sdot-s-draft",
++        "Approved"  => "inv-chip-dot sdot-s-approved",
++        "Issued"    => "inv-chip-dot sdot-s-issued",
++        "Sent"      => "inv-chip-dot sdot-s-sent",
++        "Cancelled" => "inv-chip-dot sdot-s-cancelled",
++        "Returned"  => "inv-chip-dot sdot-s-returned",
++        _           => "inv-chip-dot sdot-s-draft"
++    };
++
++    private static string DetailIconClass(string s) => s switch
++    {
++        "Draft"     => "inv-modal-icon inv-det-draft",
++        "Approved"  => "inv-modal-icon inv-det-approved",
++        "Issued"    => "inv-modal-icon inv-det-issued",
++        "Sent"      => "inv-modal-icon inv-det-sent",
++        "Cancelled" => "inv-modal-icon inv-det-cancelled",
++        _           => "inv-modal-icon inv-det-draft"
++    };
++
++    private static string PayAr(string p) => p switch
++    {
++        "Unpaid"        => "غير مدفوع",
++        "PartiallyPaid" => "جزئي",
++        "Paid"          => "مدفوع",
++        "Overpaid"      => "زيادة",
++        _               => p
++    };
++
++    private static string PayChipClass(string p) => p switch
++    {
++        "Unpaid"        => "inv-chip chip-p-unpaid",
++        "PartiallyPaid" => "inv-chip chip-p-partial",
++        "Paid"          => "inv-chip chip-p-paid",
++        "Overpaid"      => "inv-chip chip-p-overpaid",
++        _               => "inv-chip chip-p-unpaid"
++    };
++
++    private static string PayDotClass(string p) => p switch
++    {
++        "Unpaid"        => "inv-chip-dot pdot-unpaid",
++        "PartiallyPaid" => "inv-chip-dot pdot-partial",
++        "Paid"          => "inv-chip-dot pdot-paid",
++        "Overpaid"      => "inv-chip-dot pdot-paid",
++        _               => "inv-chip-dot pdot-unpaid"
++    };
++
++    private static string Money(decimal v) => v.ToString("N2");
++
++    /* ── DTOs (نفس أشكال قائمة الفواتير — GET api/invoices/{id}) ── */
++    public class LineOut
++    {
++        public long    InvoiceItemId   { get; set; }
++        public long?   OperationId     { get; set; }
++        public string? OperationNumber { get; set; }
++        public int?    ServiceId       { get; set; }
++        public string  Description     { get; set; } = "";
++        public decimal Quantity        { get; set; }
++        public decimal UnitPrice       { get; set; }
++        public decimal Discount        { get; set; }
++        public int?    TaxRateId       { get; set; }
++        public decimal TaxRate         { get; set; }
++        public decimal LineSubtotal    { get; set; }
++        public decimal LineTax         { get; set; }
++        public decimal LineTotal       { get; set; }
++    }
++
++    public class Detail
++    {
++        public long    InvoiceId              { get; set; }
++        public string  InvoiceNumber          { get; set; } = "";
++        public string  DocumentTypeCode       { get; set; } = "";
++        public string  InvoiceType            { get; set; } = "";
++        public int     CustomerId             { get; set; }
++        public string  CustomerName           { get; set; } = "";
++        public string? CustomerTaxNumber      { get; set; }
++        public string? InvoiceDate            { get; set; }
++        public string? DueDate                { get; set; }
++        public decimal SubTotal               { get; set; }
++        public decimal DiscountTotal          { get; set; }
++        public decimal TaxTotal               { get; set; }
++        public decimal GrandTotal             { get; set; }
++        public decimal PaidAmount             { get; set; }
++        public decimal Due                    { get; set; }
++        public string  Status                 { get; set; } = "";
++        public string  PaymentStatus          { get; set; } = "";
++        public string? Notes                  { get; set; }
++        public string? OriginalInvoiceNumber  { get; set; }
++        public DateTime? IssuedAt             { get; set; }
++        public string  CurrencyCode           { get; set; } = "EGP";
++    }
++
++    public class OpOut   { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; }
++    public class Alloc   { public long PaymentId { get; set; } public string PaymentNumber { get; set; } = ""; public decimal AllocatedAmount { get; set; } public decimal InvoiceTotal { get; set; } public decimal InvoicePaid { get; set; } }
++
++    public class Envelope
++    {
++        public Detail         Invoice     { get; set; } = new();
++        public List<LineOut>  Items       { get; set; } = new();
++        public List<OpOut>    Operations  { get; set; } = new();
++        public List<Alloc>    Allocations { get; set; } = new();
++    }
++}
++
++
++@* ═══════════════════════════════════════════
++   CSS — نفس متغيرات وقواعد عائلة الفواتير (inv-*) المستخدمة في
++   نافذة تفاصيل القائمة، + قواعد خاصة بصفحة التفاصيل (invd-)
++═══════════════════════════════════════════ *@
++<style>
++
++    :root {
++        --fc-blue:      #1e6ef5;
++        --fc-blue-lt:   #eaf1ff;
++        --fc-green:     #16a35b;
++        --fc-green-lt:  #e9f8f0;
++        --fc-red:       #e03048;
++        --fc-red-lt:    #fff0f2;
++        --fc-amber:     #e09a10;
++        --fc-amber-lt:  #fff8e6;
++        --fc-purple:    #7c4dbd;
++        --fc-purple-lt: #f3eeff;
++        --fc-teal:      #0d9488;
++        --fc-teal-lt:   #e6faf8;
++        --fc-text:      #1c2c44;
++        --fc-muted:     #6b7d95;
++        --fc-border:    #dde5f0;
++        --fc-bg:        #f4f7fb;
++        --fc-card:      #ffffff;
++        --fc-radius:    14px;
++    }
++
++    /* ── Page-specific (invd-) ── */
++    .invd-hero-actions {
++        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
++    }
++    .invd-hero-btn {
++        display: inline-flex; align-items: center; gap: 6px;
++        height: 34px; padding: 0 14px; border-radius: 9px;
++        background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.35);
++        color: #fff; font-family: inherit; font-size: 12px; font-weight: 800;
++        cursor: pointer; transition: all .15s ease; white-space: nowrap;
++    }
++    .invd-hero-btn:hover { background: rgba(255,255,255,.25); }
++    .invd-hero-btn-primary { background: #fff; color: var(--fc-blue); border-color: #fff; }
++    .invd-hero-btn-primary:hover { background: #eaf1ff; }
++    /* سهم الرجوع مقلوب 180° زي زر رجوع صفحة الطباعة */
++    .invd-back-btn svg { transform: rotate(180deg); }
++
++    .invd-card {
++        background: var(--fc-card); border: 1px solid var(--fc-border);
++        border-radius: var(--fc-radius); padding: 22px;
++        box-shadow: 0 4px 20px rgba(15,41,82,.06);
++    }
++    .invd-head {
++        display: flex; align-items: flex-start; gap: 14px;
++        padding-bottom: 16px; margin-bottom: 18px;
++        border-bottom: 1px solid #edf1f7;
++    }
++    .invd-title-row {
++        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
++    }
++    .invd-title {
++        font-size: 19px; font-weight: 900; color: var(--fc-text);
++        font-family: "Inter", Arial, sans-serif;
++    }
++
++    /* ================================================================
++       STATES
++    ================================================================ */
++    .inv-state-box {
++        display: flex; flex-direction: column;
++        align-items: center; justify-content: center;
++        gap: 12px; min-height: 300px;
++        background: var(--fc-card); border: 1px solid var(--fc-border);
++        border-radius: var(--fc-radius); padding: 40px; text-align: center;
++        box-shadow: 0 4px 20px rgba(15,41,82,.06);
++    }
++    .inv-state-icon { width: 68px; height: 68px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
++    .inv-state-icon.perm { background: #fff0f2; color: var(--fc-red); }
++    .inv-state-box h3 { margin: 0; font-size: 17px; font-weight: 800; color: var(--fc-text); }
++    .inv-state-box p { margin: 0; font-size: 13px; color: var(--fc-muted); }
++
++    /* ── Chips ── */
++    .inv-chip {
++        display: inline-flex; align-items: center; gap: 5px;
++        padding: 3px 9px; border-radius: 7px;
++        font-size: 10px; font-weight: 800; white-space: nowrap;
++    }
++    .inv-chip-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }
++    /* Status */
++    .chip-s-draft { background: #f0f3f8; color: #6b7d95; border: 1px solid #dde5f0; }
++    .chip-s-approved { background: var(--fc-blue-lt);   color: var(--fc-blue);   border: 1px solid #c0d4fb; }
++    .chip-s-issued { background: var(--fc-amber-lt);  color: #9a6d08;           border: 1px solid #f0d898; }
++    .chip-s-sent { background: var(--fc-purple-lt); color: var(--fc-purple);  border: 1px solid #d0bfef; }
++    .chip-s-cancelled { background: var(--fc-red-lt);    color: var(--fc-red);     border: 1px solid #ffc8cf; }
++    .chip-s-returned { background: var(--fc-teal-lt);   color: var(--fc-teal);    border: 1px solid #b0e0dc; }
++    .sdot-s-draft { background: #9aaabb; }
++    .sdot-s-approved { background: var(--fc-blue); }
++    .sdot-s-issued { background: var(--fc-amber); }
++    .sdot-s-sent { background: var(--fc-purple); }
++    .sdot-s-cancelled { background: var(--fc-red); }
++    .sdot-s-returned { background: var(--fc-teal); }
++    /* Payment */
++    .chip-p-unpaid { background: var(--fc-amber-lt);  color: #9a6d08;          border: 1px solid #f0d898; }
++    .chip-p-partial { background: var(--fc-blue-lt);   color: var(--fc-blue);   border: 1px solid #c0d4fb; }
++    .chip-p-paid { background: var(--fc-green-lt);  color: var(--fc-green);  border: 1px solid #b0e0c5; }
++    .chip-p-overpaid { background: var(--fc-purple-lt); color: var(--fc-purple); border: 1px solid #d0bfef; }
++    .pdot-unpaid { background: var(--fc-amber); }
++    .pdot-partial { background: var(--fc-blue); }
++    .pdot-paid { background: var(--fc-green); }
++    .pdot-overpaid { background: var(--fc-purple); }
++
++    .inv-modal-icon {
++        width: 48px; height: 48px; flex: 0 0 48px; border-radius: 14px;
++        display: flex; align-items: center; justify-content: center;
++    }
++    /* Detail icon classes */
++    .inv-det-draft { background: linear-gradient(135deg, #f0f3f8, #e4eaf3); color: #6b7d95; border: 1px solid #dde5f0; }
++    .inv-det-approved { background: linear-gradient(135deg, #eaf1ff, #dde8ff); color: var(--fc-blue); border: 1px solid #bdd4fc; }
++    .inv-det-issued { background: linear-gradient(135deg, #fff8e6, #ffefc0); color: #9a6d08; border: 1px solid #f0d898; }
++    .inv-det-sent { background: linear-gradient(135deg, #f3eeff, #e8dfff); color: var(--fc-purple); border: 1px solid #d0bfef; }
++    .inv-det-cancelled { background: linear-gradient(135deg, #fff0f2, #ffe8ec); color: var(--fc-red); border: 1px solid #ffc8cf; }
++
++    .inv-detail-meta {
++        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
++        margin-top: 4px;
++    }
++    .inv-detail-meta-tag {
++        display: inline-flex; align-items: center; gap: 4px;
++        padding: 2px 8px; border-radius: 6px;
++        background: rgba(255,255,255,.7); border: 1px solid #e4eaf3;
++        font-size: 10px; font-weight: 700; color: #5a6e88;
++    }
++    .inv-credit-badge {
++        display: inline-flex; padding: 3px 10px; border-radius: 7px;
++        background: var(--fc-amber-lt); color: #9a6d08;
++        font-size: 10.5px; font-weight: 800; border: 1px solid #f0d898;
++    }
++
++    /* Summary Cards */
++    .inv-detail-summary {
++        display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
++        margin-bottom: 16px;
++    }
++    .inv-detail-card {
++        display: flex; align-items: center; gap: 10px;
++        padding: 12px 14px; border-radius: 12px;
++        background: #f5f7fa; border: 1px solid #e4eaf3;
++        transition: all .15s ease;
++    }
++    .inv-detail-card:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(15,41,82,.06); }
++    .inv-detail-card.card-grand { background: var(--fc-blue-lt); border-color: #c0d4fb; }
++    .inv-detail-card.card-due { background: var(--fc-red-lt);  border-color: #ffc8cf; }
++    .inv-detail-card.card-paid { background: var(--fc-green-lt); border-color: #b0e0c5; }
++    .detail-card-ring {
++        width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px;
++        display: flex; align-items: center; justify-content: center;
++    }
++    .ring-subtotal { background: #f0f3f8; color: var(--fc-text); border: 1px solid #dde5f0; }
++    .ring-discount { background: var(--fc-amber-lt); color: #9a6d08; border: 1px solid #f0d898; }
++    .ring-tax { background: var(--fc-purple-lt); color: var(--fc-purple); border: 1px solid #d0bfef; }
++    .ring-grand { background: var(--fc-blue-lt); color: var(--fc-blue); border: 1px solid #c0d4fb; }
++    .ring-due { background: var(--fc-red-lt);   color: var(--fc-red);   border: 1px solid #ffc8cf; }
++    .ring-paid { background: var(--fc-green-lt); color: var(--fc-green); border: 1px solid #b0e0c5; }
++    .detail-card-label { font-size: 9.5px; color: #8899ae; font-weight: 600; }
++    .detail-card-val {
++        font-family: "Inter", Arial, sans-serif;
++        font-size: 15px; font-weight: 900; color: var(--fc-text);
++    }
++    .discount-val { color: var(--fc-amber) !important; }
++    .grand-val { color: var(--fc-blue) !important; }
++    .due-val { color: var(--fc-red) !important; }
++    .paid-val { color: var(--fc-green) !important; }
++
++    /* Progress */
++    .inv-detail-progress {
++        margin-bottom: 16px; padding: 12px 14px; border-radius: 10px;
++        background: linear-gradient(135deg, #f5f8ff, #eef4ff);
++        border: 1px solid #c8d8fb;
++        display: flex; flex-direction: column; gap: 8px;
++    }
++    .inv-det-prog-bar {
++        height: 10px; border-radius: 6px; background: #e4eaf3; overflow: hidden;
++    }
++    .inv-det-prog-fill {
++        height: 100%; border-radius: inherit; transition: width .5s ease;
++    }
++    .fill-paid { background: linear-gradient(90deg, #34d399, #10b981); }
++    .fill-partial { background: linear-gradient(90deg, #fbbf24, #f59e0b); }
++    .inv-det-prog-labels {
++        display: flex; justify-content: space-between;
++        font-size: 10.5px; color: #6b7d95; font-weight: 600;
++    }
++
++    /* Credit Notice */
++    .inv-credit-notice {
++        display: flex; align-items: center; gap: 10px;
++        padding: 12px 14px; border-radius: 10px;
++        background: var(--fc-blue-lt); border: 1px solid #bdd4fc;
++        font-size: 12px; font-weight: 600; color: var(--fc-blue);
++        margin-bottom: 16px;
++    }
++
++    /* Detail Sections */
++    .inv-detail-section { margin-bottom: 18px; }
++    .inv-detail-section:last-child { margin-bottom: 0; }
++    .inv-detail-section-head {
++        display: flex; align-items: center; gap: 10px;
++        padding-bottom: 10px; border-bottom: 1px solid #edf1f7; margin-bottom: 12px;
++    }
++    .inv-det-sec-title {
++        display: flex; align-items: center; gap: 7px;
++        font-size: 12.5px; font-weight: 800; color: #1c2b43; flex: 1;
++    }
++    .inv-det-sec-count {
++        min-width: 20px; height: 20px; border-radius: 5px; padding: 0 4px;
++        display: flex; align-items: center; justify-content: center;
++        background: #f0f3f8; color: #6b7d95;
++        font-size: 10px; font-weight: 900; font-family: "Inter", Arial, sans-serif;
++    }
++
++    /* Items Table */
++    .inv-items-table-wrap { overflow-x: auto; }
++    .inv-items-table { width: 100%; border-collapse: collapse; font-size: 12px; }
++    .inv-items-table thead th {
++        padding: 8px 10px;
++        background: linear-gradient(180deg, #f5f8ff, #eef4ff);
++        color: #4a5a74; font-size: 10px; font-weight: 800;
++        text-align: center; border-bottom: 1px solid #dce8f5;
++    }
++    .inv-items-table tbody tr { border-bottom: 1px solid #f0f5fb; }
++    .inv-items-table tbody tr:hover { background: #f8faff; }
++    .inv-items-table tbody td { padding: 8px 10px; text-align: center; vertical-align: middle; }
++    .td-desc { text-align: right !important; min-width: 160px; }
++    .td-num { color: #6b7d95; font-family: "Inter", Arial, sans-serif; }
++    .td-total { font-family: "Inter", Arial, sans-serif; font-size: 13px; font-weight: 900; color: var(--fc-text); }
++    .item-desc { font-size: 12px; font-weight: 700; color: #1c2c44; }
++    .item-op-tag {
++        display: inline-flex; margin-top: 2px; padding: 1px 6px; border-radius: 4px;
++        background: rgba(30,110,245,.08); color: var(--fc-blue);
++        font-size: 9px; font-weight: 700; border: 1px solid rgba(30,110,245,.15);
++    }
++
++    /* Ops Tags */
++    .inv-detail-ops-list { display: flex; gap: 6px; flex-wrap: wrap; }
++    .inv-op-tag {
++        display: inline-flex; padding: 4px 10px; border-radius: 7px;
++        background: rgba(30,110,245,.08); color: var(--fc-blue);
++        font-size: 11px; font-weight: 800; border: 1px solid rgba(30,110,245,.15);
++    }
++
++    /* Allocations */
++    .inv-alloc-list { display: flex; flex-direction: column; gap: 6px; }
++    .inv-alloc-row {
++        display: flex; align-items: center; justify-content: space-between;
++        padding: 8px 12px; border-radius: 8px;
++        background: var(--fc-green-lt); border: 1px solid #b0e0c5;
++    }
++    .inv-alloc-num { font-size: 11px; font-weight: 800; color: #344258; font-family: "Inter", Arial, sans-serif; }
++    .inv-alloc-amount { font-size: 13px; font-weight: 900; color: var(--fc-green); font-family: "Inter", Arial, sans-serif; }
++
++    /* Notes */
++    .inv-detail-notes {
++        font-size: 12.5px; color: var(--fc-text); line-height: 1.6;
++        padding: 12px 14px; border-radius: 10px;
++        background: #f5f7fa; border: 1px solid #e4eaf3;
++    }
++
++    @@media (max-width: 1100px) {
++        .inv-detail-summary { grid-template-columns: repeat(3, 1fr); }
++    }
++
++    @@media (max-width: 900px) {
++        .inv-detail-summary { grid-template-columns: repeat(2, 1fr); }
++        .invd-card { padding: 16px; }
++    }
++
++    @@media (max-width: 480px) {
++        .inv-detail-summary { grid-template-columns: 1fr 1fr; }
++        .invd-head { flex-direction: column; }
++    }
++
++</style>
+diff --git a/src/FastCom.Client/Pages/InvoiceForm.razor b/src/FastCom.Client/Pages/InvoiceForm.razor
+index d911390..4b82207 100644
+--- a/src/FastCom.Client/Pages/InvoiceForm.razor
++++ b/src/FastCom.Client/Pages/InvoiceForm.razor
+@@ -2002,18 +2002,56 @@
+                 Snackbar.Add("بنود هذه العملية مُدرجة بالفعل — احذفها من الجدول أولاً لإعادة إدراجها", Severity.Warning);
+                 return;
+             }
+-            var lines = await Http.GetFromJsonAsync<List<LineForm>>($"api/invoices/operations/{id}/lines");
+-            if (lines is null || lines.Count == 0)
+-            { 
+-                Snackbar.Add("هذه العملية لا تحتوي على بنود إيرادات", Severity.Warning); 
+-                return; 
+-            }
++            var lines = await Http.GetFromJsonAsync<List<LineForm>>($"api/invoices/operations/{id}/lines")
++                        ?? new List<LineForm>();
+             _f.Items.AddRange(lines);
+-            Snackbar.Add($"تم إدراج {lines.Count} بنود بنجاح من العملية", Severity.Success);
++            /* #105 — مصروفات العملية المحمّلة على العميل بتتحمّل تلقائيًا مع
++               بنود إيراداتها، من غير ما المستخدم يختار العملية تاني في قسم
++               التحميل اليدوي ولا يعلّم على كل مصروف لوحده */
++            var bxCount = await AutoLoadExpensesAsync(id);
++            if (lines.Count == 0 && bxCount == 0)
++            {
++                Snackbar.Add("هذه العملية لا تحتوي على بنود إيرادات ولا مصروفات قابلة للتحميل", Severity.Warning);
++                return;
++            }
++            Snackbar.Add(bxCount > 0
++                ? $"تم إدراج {lines.Count} بند إيرادات و{bxCount} بند مصروفات محمّلة من العملية"
++                : $"تم إدراج {lines.Count} بنود بنجاح من العملية", Severity.Success);
+         }
+         catch (Exception ex) { Snackbar.Add("فشل استيراد العملية: " + ex.Message, Severity.Error); }
+     }
+ 
++    /* #105 — التحميل التلقائي لمصروفات العملية: نفس تحويل «أضف المحدد»
++       اليدوي حرفيًا (ExpenseId + القيمة المحمّلة سعر وحدة + ضريبتها المباشرة)،
++       مع تخطي أي مصروف موجود كبند في الجدول أصلًا (منع التكرار عند إعادة
++       الاختيار)، ومزامنة قسم التحميل اليدوي على نفس العملية بحيث يعرض
++       الباقي فقط ويبدأ من نفس النقطة. */
++    private async Task<int> AutoLoadExpensesAsync(long operationId)
++    {
++        _pickOpBx = operationId;
++        _bxSel.Clear();
++        var list = await SafeGetT<BxExpense>($"api/invoices/billable-expenses?operationId={operationId}");
++        var existing = _f.Items.Where(l => l.ExpenseId is not null)
++                               .Select(l => l.ExpenseId!.Value).ToHashSet();
++        var fresh = list.Where(x => !existing.Contains(x.ExpenseId)).ToList();
++        foreach (var x in fresh)
++        {
++            _f.Items.Add(new LineForm
++            {
++                OperationId = operationId,
++                Description = BxLineDescription(x),
++                Quantity  = 1,
++                UnitPrice = x.BillableAmount,
++                TaxRate   = x.BillableTaxRate,
++                ExpenseId = x.ExpenseId
++            });
++        }
++        var nowInForm = _f.Items.Where(l => l.ExpenseId is not null)
++                                .Select(l => l.ExpenseId!.Value).ToHashSet();
++        _bxList = list.Where(x => !nowInForm.Contains(x.ExpenseId)).ToList();
++        return fresh.Count;
++    }
++
+     /* ── Manual Lines ── */
+     private void OnManualService(ChangeEventArgs e)
+     {
+diff --git a/src/FastCom.Client/Pages/InvoicePrint.razor b/src/FastCom.Client/Pages/InvoicePrint.razor
+index dcffacd..ee7e6a1 100644
+--- a/src/FastCom.Client/Pages/InvoicePrint.razor
++++ b/src/FastCom.Client/Pages/InvoicePrint.razor
+@@ -43,6 +43,11 @@
+         <input type="checkbox" @bind="_showContainers" />
+         <span>إظهار أرقام الحاويات</span>
+     </label>
++    @* #105 — دمج بنود المصروفات المتشابهة في بند واحد (طباعة فقط، مفعّل افتراضيًا) *@
++    <label class="tb-cont-toggle">
++        <input type="checkbox" @bind="_mergeSimilar" />
++        <span>دمج البنود المتشابهة</span>
++    </label>
+     <button class="tb-print-btn" @onclick="Print">
+         <svg viewBox="0 0 24 24" width="16" height="16"
+              fill="none" stroke="currentColor" stroke-width="2">
+@@ -290,7 +295,14 @@ else
+                                 <div class="item-route">@RouteOf(l)</div>
+                             }
+                             @* #104 — في نمط «المصروفات والإيصالات» يظهر إيصال البند معه *@
+-                            @if (_printMode == "expenses" && ReceiptOf(l) is not null)
++                            @* #105 — البند المدمج بيحمل إيصالات كل بنوده المدمجة في
++                               سطر واحد وبيظهر في كل الأنماط (مراجعها مابتتكررش في
++                               البيان بعد الدمج، فالسطر ده هو ضمان عدم ضياعها) *@
++                            @if (l.MergedReceipts is not null)
++                            {
++                                <div class="item-receipt">@l.MergedReceipts</div>
++                            }
++                            else if (_printMode == "expenses" && ReceiptOf(l) is not null)
+                             {
+                                 <div class="item-receipt">@ReceiptOf(l)</div>
+                             }
+@@ -935,6 +947,8 @@ else
+        حالة واجهة فقط، لا تُحفظ في أي إعدادات. */
+     private string _printMode = "all";
+     private bool _showContainers = true;
++    /* #105 — دمج البنود المتشابهة في الطباعة (مفعّل افتراضيًا) */
++    private bool _mergeSimilar = true;
+ 
+     private bool IsPartial => _printMode != "all";
+ 
+@@ -946,15 +960,110 @@ else
+     };
+ 
+     /* البنود المعروضة بحسب النمط: بند الخدمة بلا مصروف مرتبط، وبند المصروف
+-       هو ما له ExpenseId. */
+-    private List<Line> DisplayItems => _e is null
+-        ? new List<Line>()
+-        : _printMode switch
++       هو ما له ExpenseId. وبعد ترشيح النمط بييجي دمج #105 لو مفعّل. */
++    private List<Line> DisplayItems
++    {
++        get
++        {
++            var filtered = _e is null
++                ? new List<Line>()
++                : _printMode switch
++                {
++                    "services" => _e.Items.Where(l => l.ExpenseId is null).ToList(),
++                    "expenses" => _e.Items.Where(l => l.ExpenseId is not null).ToList(),
++                    _          => _e.Items
++                };
++            return _mergeSimilar ? MergeSimilar(filtered) : filtered;
++        }
++    }
++
++    /* #105 — دمج بنود المصروفات المتشابهة (عرض الطباعة فقط — البيانات الأصلية
++       مابتتلمسش): البنود اللي بتتطابق في (العملية + البيان بدون جزء الإيصال +
++       سعر الوحدة + نسبة الضريبة) بتتعرض كبند واحد في موضع أول ظهور لها:
++       الكمية = مجموع الكميات، والخصم والمجاميع = مجموع مجاميع البنود،
++       فإعادة حساب الإجماليات من البنود المعروضة بتفضل مطابقة تمامًا.
++       بنود الخدمات (ExpenseId خالٍ) مابتتدمجش أبدًا. */
++    private static List<Line> MergeSimilar(List<Line> items)
++    {
++        var result = new List<Line>();
++        var byKey = new Dictionary<(long?, string, decimal, decimal), (Line Merged, List<Line> Parts)>();
++        foreach (var l in items)
++        {
++            if (l.ExpenseId is null) { result.Add(l); continue; }
++            var key = (l.OperationId, MergeKeyDescription(l), l.UnitPrice, l.TaxRate);
++            if (!byKey.TryGetValue(key, out var entry))
++            {
++                var copy = CloneLine(l);
++                entry = (copy, new List<Line> { l });
++                byKey[key] = entry;
++                result.Add(copy);
++            }
++            else
++            {
++                var m = entry.Merged;
++                m.Quantity     += l.Quantity;
++                m.Discount     += l.Discount;
++                m.LineSubtotal += l.LineSubtotal;
++                m.LineTax      += l.LineTax;
++                m.LineTotal    += l.LineTotal;
++                entry.Parts.Add(l);
++            }
++        }
++        foreach (var (merged, parts) in byKey.Values)
++        {
++            if (parts.Count < 2) continue;
++            merged.Description     = MergeKeyDescription(parts[0]);
++            merged.ReceiptTypeName = null;
++            merged.ReferenceNumber = null;
++            merged.MergedReceipts  = MergedReceiptsOf(parts);
++        }
++        return result;
++    }
++
++    /* مفتاح الدمج: البيان المعروض نفسه لكن من غير جزء الإيصال الافتتاحي —
++       نوع الإيصال ورقمه بيختلفوا من مصروف للتاني رغم تطابق البند، وهما اللي
++       بيتجمعوا في سطر الإيصالات المدمج بدل ما يمنعوا الدمج */
++    private static string MergeKeyDescription(Line l)
++    {
++        var desc = string.IsNullOrWhiteSpace(l.ServiceName)
++            ? StripExpenseCode(l.Description)
++            : l.ServiceName.Trim();
++        if (!string.IsNullOrWhiteSpace(l.ReceiptTypeName) || !string.IsNullOrWhiteSpace(l.ReferenceNumber))
++        {
++            var sep = desc.IndexOf(" — ", StringComparison.Ordinal);
++            if (sep > 0 && desc[..sep].StartsWith("إيصالات", StringComparison.Ordinal))
++                desc = desc[(sep + 3)..].Trim();
++        }
++        return desc;
++    }
++
++    /* سطر إيصالات البند المدمج: متجمعة بنوع الإيصال وكل الأرقام المرجعية
++       مذكورة بالترتيب — مفيش مرجع بيقع في الدمج */
++    private static string? MergedReceiptsOf(List<Line> parts)
++    {
++        var segs = new List<string>();
++        foreach (var g in parts
++            .Where(l => !string.IsNullOrWhiteSpace(l.ReceiptTypeName) || !string.IsNullOrWhiteSpace(l.ReferenceNumber))
++            .GroupBy(l => string.IsNullOrWhiteSpace(l.ReceiptTypeName) ? "إيصال" : l.ReceiptTypeName!.Trim()))
+         {
+-            "services" => _e.Items.Where(l => l.ExpenseId is null).ToList(),
+-            "expenses" => _e.Items.Where(l => l.ExpenseId is not null).ToList(),
+-            _          => _e.Items
+-        };
++            var refs = g.Where(l => !string.IsNullOrWhiteSpace(l.ReferenceNumber))
++                        .Select(l => l.ReferenceNumber!.Trim()).Distinct().ToList();
++            segs.Add(refs.Count > 0 ? $"{g.Key} {string.Join("، ", refs)}" : g.Key);
++        }
++        return segs.Count == 0 ? null : "الإيصالات: " + string.Join(" — ", segs);
++    }
++
++    private static Line CloneLine(Line l) => new()
++    {
++        ServiceName = l.ServiceName, InvoiceItemId = l.InvoiceItemId,
++        OperationId = l.OperationId, OperationNumber = l.OperationNumber,
++        ServiceId = l.ServiceId, Description = l.Description,
++        Quantity = l.Quantity, UnitPrice = l.UnitPrice, Discount = l.Discount,
++        TaxRateId = l.TaxRateId, TaxRate = l.TaxRate,
++        LineSubtotal = l.LineSubtotal, LineTax = l.LineTax, LineTotal = l.LineTotal,
++        PortName = l.PortName, DestinationName = l.DestinationName, TahteeqName = l.TahteeqName,
++        ExpenseId = l.ExpenseId, ReceiptTypeName = l.ReceiptTypeName, ReferenceNumber = l.ReferenceNumber
++    };
+ 
+     /* في النمط الكامل تبقى إجماليات الفاتورة كما هي؛ وفي الأنماط الجزئية
+        تُعاد حسابها من البنود المعروضة فقط حتى لا تضلل النسخة الجزئية. */
+@@ -1002,6 +1111,8 @@ else
+         public long?   ExpenseId      { get; set; }
+         public string? ReceiptTypeName { get; set; }
+         public string? ReferenceNumber { get; set; }
++        /* #105 — سطر الإيصالات المدمجة (يُبنى في العرض فقط لبند ناتج عن دمج) */
++        public string? MergedReceipts { get; set; }
+     }
+ 
+     /* #104 — بيانات عملية واحدة للطباعة: رقم الحجز المدخل وأرقام الحاويات */
+diff --git a/src/FastCom.Client/Pages/Invoices.razor b/src/FastCom.Client/Pages/Invoices.razor
+index b654ddc..bdd1c4a 100644
+--- a/src/FastCom.Client/Pages/Invoices.razor
++++ b/src/FastCom.Client/Pages/Invoices.razor
+@@ -278,7 +278,7 @@
+                                             </div>
+                                             <div class="inv-inv-info">
+                                                 <button class="inv-code-btn"
+-                                                        @onclick="() => Open(i)"
++                                                        @onclick='() => Nav.NavigateTo($"/invoices/{i.InvoiceId}")'
+                                                         aria-label="فتح تفاصيل @i.InvoiceNumber">
+                                                     @i.InvoiceNumber
+                                                     @if (i.DocumentTypeCode == "CreditNote")
+@@ -384,9 +384,9 @@
+                                     <td>
+                                         <div class="inv-actions">
+ 
+-                                            @* تفاصيل *@
++                                            @* تفاصيل — #105: صفحة تفاصيل كاملة بدل النافذة *@
+                                             <button class="inv-act-btn act-info"
+-                                                    @onclick="() => Open(i)"
++                                                    @onclick='() => Nav.NavigateTo($"/invoices/{i.InvoiceId}")'
+                                                     title="التفاصيل">
+                                                 <svg viewBox="0 0 24 24" width="14" height="14"
+                                                      fill="none" stroke="currentColor" stroke-width="2">
+diff --git a/src/FastCom.Server/Controllers/Finance/InvoicesController.cs b/src/FastCom.Server/Controllers/Finance/InvoicesController.cs
+index 592f62c..38397cc 100644
+--- a/src/FastCom.Server/Controllers/Finance/InvoicesController.cs
++++ b/src/FastCom.Server/Controllers/Finance/InvoicesController.cs
+@@ -1268,6 +1268,28 @@ public class InvoicesController : ControllerBase
+                 return $"العمليات دي مفوترة قبل كده: {string.Join("، ", taken.Distinct())}";
+         }
+ 
++        // #105 — نفس المصروف مايتكررش على فاتورتين: الحارس اللي فوق على مستوى
++        // العملية بس، فمصروف اتحمّل تلقائيًا هنا ممكن يكون اتفوتر في مسودة تانية
++        // بين التحميل والحفظ. بنفحص كل ExpenseId مرسَل ضد بنود فواتير قائمة
++        // غير ملغية (وبنستبعد الفاتورة اللي بتتعدل نفسها).
++        var expIds = r.Items.Where(l => l.ExpenseId is not null)
++                            .Select(l => l.ExpenseId!.Value).Distinct().ToList();
++        if (expIds.Count > 0)
++        {
++            var billedExp = await _db.InvoiceItems.AsNoTracking()
++                .Where(i => i.ExpenseId != null && expIds.Contains(i.ExpenseId.Value) &&
++                            i.Invoice.Status != "Cancelled" &&
++                            (excludeInvoiceId == null || i.InvoiceId != excludeInvoiceId))
++                .Select(i => i.ExpenseId!.Value).Distinct().ToListAsync(ct);
++            if (billedExp.Count > 0)
++            {
++                var nums = await _db.Expenses.AsNoTracking()
++                    .Where(e => billedExp.Contains(e.ExpenseId))
++                    .Select(e => e.ExpenseNumber).ToListAsync(ct);
++                return $"المصروفات دي على فاتورة قبل كده: {string.Join("، ", nums)}";
++            }
++        }
++
+         return null;
+     }
+ }

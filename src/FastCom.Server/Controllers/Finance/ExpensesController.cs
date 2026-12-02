@@ -703,12 +703,8 @@ public class ExpensesController : ControllerBase
         if (expenseMax > 0 && r.Amount > expenseMax)
             return $"المبلغ أكبر من سقف المصروف المسموح ({expenseMax:N0})";
 
-        /* 🔴 #90 — المحمّل على العميل ما يزيدش عن مبلغ المصروف.
-           «نصيب الشركة» = Amount − BillableAmount، ولو طلع سالب
-           `usp_Operations_RecalcCost` بيصفّره ⇒ الشركة هتتحاسب بصفر
-           من غير ما حد ياخد باله. الأفضل نرفضها من هنا. */
-        if (r.BillableAmount is > 0 && r.BillableAmount > r.Amount)
-            return $"«يتحمّله العميل» ({r.BillableAmount:N2}) أكبر من مبلغ المصروف ({r.Amount:N2}) — المحمّل جزء من المصروف مش أكتر منه";
+        /* #104 — المحمّل على العميل قد يتجاوز مبلغ المصروف عمدًا (قرار المالك):
+           الزيادة هامش يُحصَّل من العميل، فلا يوجد فحص يربط المحمّل بالمدفوع. */
 
         var type = await _db.ExpenseTypes.AsNoTracking()
             .FirstOrDefaultAsync(t => t.ExpenseTypeId == r.ExpenseTypeId && !t.IsDeleted, ct);

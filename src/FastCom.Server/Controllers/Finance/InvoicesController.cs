@@ -83,7 +83,15 @@ public class InvoicesController : ControllerBase
         long? ExpenseId, string? PortName, string? DestinationName, string? TahteeqName,
         /* #103 — اسم الخدمة نفسه. البيان (Description) بقى متعبّى بخط السير من #95،
            فالطباعة محتاجة اسم الخدمة من مصدر مستقل. */
-        string? ServiceName);
+        string? ServiceName,
+        /* #104 — بيانات إيصال المصروف (لبنود المصروفات فقط) — تظهر في نسخة
+           «المصروفات والإيصالات» من الطباعة. */
+        string? ReceiptTypeName = null, string? ReferenceNumber = null);
+
+    /* #104 — بيانات عملية واحدة لغرض الطباعة: رقم الحجز كما كتبه المستخدم
+       وأرقام حاويات العملية. */
+    public record OpPrintInfo(long OperationId, string OperationNumber,
+        string? BookingReference, List<string> ContainerNumbers);
 
     public record Detail(long InvoiceId, string InvoiceNumber, string DocumentTypeCode,
         string InvoiceType, int CustomerId, string CustomerName, string? CustomerTaxNumber,
@@ -92,10 +100,16 @@ public class InvoicesController : ControllerBase
         string Status, string PaymentStatus, string? Notes, string? OriginalInvoiceNumber,
         DateTime? IssuedAt, string CurrencyCode,
         /* #102 — أرقام الحجوزات المرتبطة بالفاتورة (عن طريق العمليات) — بتظهر في الطباعة */
-        string? BookingNumbers);
+        string? BookingNumbers,
+        /* #104 — تفاصيل كل عملية للطباعة (رقم الحجز المدخل + الحاويات) */
+        List<OpPrintInfo>? OperationInfos = null);
 
     public record OpRef(long OperationId, string OperationNumber, string CustomerName,
-        decimal RevenueNet, string? InvoiceNumber);
+        decimal RevenueNet, string? InvoiceNumber,
+        /* #104 — رقم الحجز كما كتبه المستخدم (ويسقط لكود النظام عند خلوّه)،
+           العميل النهائي، الإجمالي القابل للفوترة، وعلامة الفوترة الجزئية */
+        string? BookingReference = null, string? EndCustomerName = null,
+        decimal BillableRevenue = 0, bool IsPartiallyInvoiced = false);
 
     public record InvOpt(long InvoiceId, string InvoiceNumber, decimal GrandTotal,
         decimal PaidAmount, decimal Due);
@@ -165,7 +179,9 @@ public class InvoicesController : ControllerBase
                 x.TaxRateId, x.TaxRate,
                 x.LineSubtotal ?? 0, x.LineTax ?? 0, x.LineTotal ?? 0, x.ExpenseId,
                 null, null, null,
-                x.Service != null ? x.Service.NameAr : null))
+                x.Service != null ? x.Service.NameAr : null,
+                /* #104 — بيانات الإيصال تُملأ لاحقًا من المصروفات (استعلام مستقل) */
+                null, null))
             .ToListAsync(ct));
 
         /* #102 — خط سير كل بند: من `OperationRevenueItems` بتاعة العمليات المرتبطة.
@@ -230,17 +246,79 @@ public class InvoicesController : ControllerBase
         displayCustomerName ??= cust?.NameAr ?? "—";
 
         /* #102 — أرقام الحجوزات: الفاتورة ← عمليات ← حجز. ‏Distinct لأن أكتر من
-           عملية ممكن تكون على نفس الحجز. */
+           عملية ممكن تكون على نفس الحجز.
+           #104 — يُعرض رقم الحجز كما كتبه المستخدم (BookingReference)، وعند
+           خلوّه يسقط احتياطيًا إلى كود الحجز الداخلي للنظام. */
         string? bookingNumbers = null;
+        List<OpPrintInfo> opInfos = new();
         if (invOpIds.Count > 0)
         {
-            var bkList = await _db.Operations.AsNoTracking()
+            var bkRows = await _db.Operations.AsNoTracking()
                 .Where(o => invOpIds.Contains(o.OperationId) && o.BookingId != null)
-                .Select(o => o.Booking!.BookingNumber)
-                .Distinct()
-                .OrderBy(x => x)
+                .Select(o => new
+                {
+                    o.OperationId,
+                    o.OperationNumber,
+                    o.Booking!.BookingReference,
+                    o.Booking.BookingNumber
+                })
                 .ToListAsync(ct);
+
+            string RefOf(string? reference, string number) =>
+                string.IsNullOrWhiteSpace(reference) ? number : reference.Trim();
+
+            var bkList = bkRows.Select(x => RefOf(x.BookingReference, x.BookingNumber))
+                               .Distinct().OrderBy(x => x).ToList();
             if (bkList.Count > 0) bookingNumbers = string.Join(" · ", bkList);
+
+            /* #104 — أرقام حاويات كل عملية: من سجل الحاوية إن وُجد، وإلا من
+               نص الحاوية الذي سجّله المستخدم في تفاصيل الحجز. */
+            var contRows = await _db.OperationContainers.AsNoTracking()
+                .Where(oc => invOpIds.Contains(oc.OperationId))
+                .OrderBy(oc => oc.MovementSequence).ThenBy(oc => oc.OperationContainerId)
+                .Select(oc => new
+                {
+                    oc.OperationId,
+                    Number = oc.Container != null ? oc.Container.ContainerNumber
+                           : oc.BookingContainerDetail != null ? oc.BookingContainerDetail.ContainerNumberText
+                           : null
+                })
+                .ToListAsync(ct);
+
+            var contMap = contRows.Where(c => !string.IsNullOrWhiteSpace(c.Number))
+                .GroupBy(c => c.OperationId)
+                .ToDictionary(g => g.Key,
+                              g => g.Select(c => c.Number!.Trim()).Distinct().ToList());
+
+            var refMap = bkRows.ToDictionary(x => x.OperationId,
+                                             x => RefOf(x.BookingReference, x.BookingNumber));
+            opInfos = ops.OrderBy(x => x.OperationId)
+                .Select(x => new OpPrintInfo(x.OperationId, x.OperationNumber,
+                    refMap.TryGetValue(x.OperationId, out var bref) ? bref : null,
+                    contMap.TryGetValue(x.OperationId, out var nums) ? nums : new List<string>()))
+                .ToList();
+        }
+
+        /* #104 — بيانات إيصال كل بند مصروف: نوع الإيصال ورقمه المرجعي من
+           المصروف الأصلي، باستعلام مستقل كما في إثراء خط السير أعلاه. */
+        var expIds = items.Where(x => x.ExpenseId is not null)
+                          .Select(x => x.ExpenseId!.Value).Distinct().ToList();
+        if (expIds.Count > 0)
+        {
+            var expRows = await _db.Expenses.AsNoTracking()
+                .Where(e => expIds.Contains(e.ExpenseId))
+                .Select(e => new
+                {
+                    e.ExpenseId,
+                    ReceiptTypeName = e.ReceiptType != null ? e.ReceiptType.NameAr : null,
+                    e.ReferenceNumber
+                })
+                .ToListAsync(ct);
+            var expMap = expRows.ToDictionary(e => e.ExpenseId);
+            items = items.Select(x =>
+                x.ExpenseId is long eid && expMap.TryGetValue(eid, out var er)
+                    ? x with { ReceiptTypeName = er.ReceiptTypeName, ReferenceNumber = er.ReferenceNumber }
+                    : x).ToList();
         }
 
         var detail = new Detail(i.InvoiceId, i.InvoiceNumber, i.DocumentTypeCode, i.InvoiceType,
@@ -249,7 +327,7 @@ public class InvoicesController : ControllerBase
             Iso(i.InvoiceDate), IsoN(i.DueDate), i.SubTotal, i.DiscountTotal, i.TaxTotal,
             i.GrandTotal, i.PaidAmount, i.GrandTotal - i.PaidAmount,
             i.Status, i.PaymentStatus, i.Notes, originalNo, i.IssuedAt, i.CurrencyCode,
-            bookingNumbers);
+            bookingNumbers, opInfos);
 
         return Ok(new
         {
@@ -265,7 +343,10 @@ public class InvoicesController : ControllerBase
 
     // ═══════════════ عمليات قابلة للفوترة ═══════════════
 
-    /// <summary>عمليات العميل اللي ليها بنود إيرادات — مع رقم الفاتورة لو اتفوترت.</summary>
+    /// <summary>عمليات العميل اللي ليها بنود إيرادات — مع رقم الفاتورة لو اتفوترت.
+    /// #104 — تُستبعد العملية المفوترة بالكامل (مرتبطة بفاتورة قائمة ولا يتبقى لها
+    /// مصروف محمّل غير مفوتر)، وتُوسم المفوترة جزئيًا، ويُرفق رقم الحجز كما كتبه
+    /// المستخدم والعميل النهائي والإجمالي القابل للفوترة.</summary>
     [HttpGet("billable-operations")]
     [Authorize(Policy = "PERM:INVOICE.VIEW")]
     public async Task<IActionResult> BillableOperations(int customerId, CancellationToken ct)
@@ -277,15 +358,97 @@ public class InvoicesController : ControllerBase
                         o.Status != "Cancelled" && o.Status != "Pending")
             .OrderByDescending(o => o.OperationId)
             .Take(200)
-            .Select(o => new OpRef(o.OperationId, o.OperationNumber, o.Customer.NameAr, o.RevenueNet,
-                _db.InvoiceOperations
+            .Select(o => new
+            {
+                o.OperationId, o.OperationNumber,
+                CustomerName = o.Customer.NameAr,
+                o.RevenueNet, o.BillableRevenue, o.BookingId,
+                InvoiceNumber = _db.InvoiceOperations
                     .Where(io => io.OperationId == o.OperationId && !io.Invoice.IsDeleted &&
                                  io.Invoice.Status != "Cancelled")
                     .Select(io => io.Invoice.InvoiceNumber)
-                    .FirstOrDefault()))
+                    .FirstOrDefault()
+            })
             .ToListAsync(ct);
 
-        return Ok(rows.Where(r => r.RevenueNet > 0 || r.InvoiceNumber != null));
+        var opIds = rows.Select(r => r.OperationId).ToList();
+        if (opIds.Count == 0) return Ok(new List<OpRef>());
+
+        /* رقم الحجز المدخل والعميل النهائي لكل حجز — بنفس نمط بناء اسم العرض في Get */
+        var bookingIds = rows.Where(r => r.BookingId != null)
+                             .Select(r => r.BookingId!.Value).Distinct().ToList();
+        var bookingMap = new Dictionary<long, (string? Reference, string Number, string? EndName)>();
+        if (bookingIds.Count > 0)
+        {
+            var bk = await _db.Bookings.AsNoTracking()
+                .Where(b => bookingIds.Contains(b.BookingId))
+                .Select(b => new
+                {
+                    b.BookingId, b.BookingReference, b.BookingNumber,
+                    EndName = b.EndCustomerName ?? (b.EndCustomerId != null
+                        ? _db.Customers.Where(c => c.CustomerId == b.EndCustomerId)
+                                       .Select(c => c.NameAr).FirstOrDefault()
+                        : null)
+                })
+                .ToListAsync(ct);
+            bookingMap = bk.ToDictionary(b => (long)b.BookingId,
+                                         b => (b.BookingReference, b.BookingNumber, b.EndName));
+        }
+
+        /* المصروفات المحمّلة لكل عملية وما فُوتر منها فعلًا — لتحديد الكاملة والجزئية */
+        var billableExps = await _db.Expenses.AsNoTracking()
+            .Where(e => e.OperationId != null && opIds.Contains(e.OperationId.Value) &&
+                        !e.IsDeleted && e.Status != "Cancelled" && e.BillableAmount != null)
+            .Select(e => new { e.ExpenseId, OperationId = e.OperationId!.Value })
+            .ToListAsync(ct);
+
+        var billedExpIds = new HashSet<long>();
+        if (billableExps.Count > 0)
+        {
+            var expIdList = billableExps.Select(e => e.ExpenseId).ToList();
+            billedExpIds = (await _db.InvoiceItems.AsNoTracking()
+                .Where(i => i.ExpenseId != null && expIdList.Contains(i.ExpenseId.Value) &&
+                            !i.Invoice.IsDeleted && i.Invoice.Status != "Cancelled")
+                .Select(i => i.ExpenseId!.Value)
+                .Distinct().ToListAsync(ct)).ToHashSet();
+        }
+
+        var unbilledByOp = billableExps.Where(e => !billedExpIds.Contains(e.ExpenseId))
+                                       .GroupBy(e => e.OperationId)
+                                       .ToDictionary(g => g.Key, g => g.Count());
+        var billedByOp = billableExps.Where(e => billedExpIds.Contains(e.ExpenseId))
+                                      .GroupBy(e => e.OperationId)
+                                      .ToDictionary(g => g.Key, g => g.Count());
+
+        var result = new List<OpRef>();
+        foreach (var r in rows)
+        {
+            var unbilled = unbilledByOp.TryGetValue(r.OperationId, out var u) ? u : 0;
+            var billed = billedByOp.TryGetValue(r.OperationId, out var b) ? b : 0;
+
+            /* مفوترة بالكامل: مرتبطة بفاتورة قائمة (حارس ValidateAsync يمنع
+               إعادة فوترتها) ولا يتبقى لها أي مصروف محمّل غير مفوتر */
+            var fullyInvoiced = r.InvoiceNumber != null && unbilled == 0;
+            if (fullyInvoiced) continue;
+
+            var partial = r.InvoiceNumber != null || billed > 0;
+
+            string? bookingRef = null;
+            string? endName = null;
+            if (r.BookingId is long bid && bookingMap.TryGetValue(bid, out var bkInfo))
+            {
+                bookingRef = string.IsNullOrWhiteSpace(bkInfo.Reference)
+                    ? bkInfo.Number : bkInfo.Reference.Trim();
+                endName = bkInfo.EndName;
+            }
+
+            result.Add(new OpRef(r.OperationId, r.OperationNumber, r.CustomerName,
+                r.RevenueNet, r.InvoiceNumber, bookingRef, endName,
+                r.BillableRevenue, partial));
+        }
+
+        return Ok(result.Where(r => r.RevenueNet > 0 || r.InvoiceNumber != null ||
+                                    r.IsPartiallyInvoiced));
     }
 
     /// <summary>بنود إيرادات عملية — عشان نملا سطور الفاتورة منها.</summary>
@@ -1103,6 +1266,28 @@ public class InvoicesController : ControllerBase
                 .Select(io => io.Operation.OperationNumber).ToListAsync(ct);
             if (taken.Count > 0)
                 return $"العمليات دي مفوترة قبل كده: {string.Join("، ", taken.Distinct())}";
+        }
+
+        // #105 — نفس المصروف مايتكررش على فاتورتين: الحارس اللي فوق على مستوى
+        // العملية بس، فمصروف اتحمّل تلقائيًا هنا ممكن يكون اتفوتر في مسودة تانية
+        // بين التحميل والحفظ. بنفحص كل ExpenseId مرسَل ضد بنود فواتير قائمة
+        // غير ملغية (وبنستبعد الفاتورة اللي بتتعدل نفسها).
+        var expIds = r.Items.Where(l => l.ExpenseId is not null)
+                            .Select(l => l.ExpenseId!.Value).Distinct().ToList();
+        if (expIds.Count > 0)
+        {
+            var billedExp = await _db.InvoiceItems.AsNoTracking()
+                .Where(i => i.ExpenseId != null && expIds.Contains(i.ExpenseId.Value) &&
+                            i.Invoice.Status != "Cancelled" &&
+                            (excludeInvoiceId == null || i.InvoiceId != excludeInvoiceId))
+                .Select(i => i.ExpenseId!.Value).Distinct().ToListAsync(ct);
+            if (billedExp.Count > 0)
+            {
+                var nums = await _db.Expenses.AsNoTracking()
+                    .Where(e => billedExp.Contains(e.ExpenseId))
+                    .Select(e => e.ExpenseNumber).ToListAsync(ct);
+                return $"المصروفات دي على فاتورة قبل كده: {string.Join("، ", nums)}";
+            }
         }
 
         return null;

@@ -470,22 +470,64 @@
                                     </div>
                                     <div class="inv-op-content">
                                         <div class="inv-op-title">إدراج بنود من العمليات المكتملة للعميل</div>
-                                        <div class="field-select-wrap mt-2">
-                                            <svg class="field-select-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                                <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/>
-                                            </svg>
-                                            <select class="field-input field-select"
-                                                    value="@_pickOp"
-                                                    @onchange="OnPickOp">
-                                                <option value="0">— اختر عملية لإضافة بنود إيراداتها تلقائياً —</option>
-                                                @foreach (var o in _ops)
+                                        @* #104 — منتقٍ قابل للبحث برقم الحجز أو العميل أو العميل النهائي
+                                           أو رقم العملية، بنفس نمط بحث العميل في هذا النموذج *@
+                                        <div class="inv-op-search mt-2">
+                                            <div class="field-input-group">
+                                                <span class="field-prefix" aria-hidden="true">
+                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                                                        <circle cx="11" cy="11" r="8"/>
+                                                        <path d="M21 21l-4.35-4.35" stroke-linecap="round"/>
+                                                    </svg>
+                                                </span>
+                                                <input class="field-input with-prefix"
+                                                       value="@_opSearch"
+                                                       placeholder="ابحث برقم الحجز أو العميل أو العميل النهائي أو رقم العملية..."
+                                                       @oninput="OnOpSearch"
+                                                       @onfocus="OnOpInputFocus"
+                                                       @onblur="OnOpInputBlur"
+                                                       autocomplete="off" />
+                                                @if (!string.IsNullOrEmpty(_opSearch))
                                                 {
-                                                    <option value="@o.OperationId">
-                                                        @o.OperationNumber — صافي: @Money(o.RevenueNet) ج.م
-                                                        @(o.InvoiceNumber is null ? " (جاهزة للفوترة)" : " · مفوترة سابقاً في " + o.InvoiceNumber)
-                                                    </option>
+                                                    <button type="button" class="field-clear-btn" @onclick="ClearOpSearch" title="مسح البحث">
+                                                        ✕
+                                                    </button>
                                                 }
-                                            </select>
+                                            </div>
+                                            @if (_showOpDropdown && _filteredOps.Count > 0)
+                                            {
+                                                <div class="field-dropdown inv-op-dd" @onmousedown:preventDefault="true">
+                                                    @foreach (var o in _filteredOps)
+                                                    {
+                                                        <div class="field-dropdown-item inv-op-dd-item" @onmousedown="() => PickOpAsync(o)">
+                                                            <div class="inv-op-dd-main">
+                                                                <span class="inv-op-dd-ref">رقم الحجز: <span dir="ltr">@(o.BookingReference ?? "—")</span></span>
+                                                                @if (o.IsPartiallyInvoiced)
+                                                                {
+                                                                    <span class="inv-op-dd-tag">فوترة جزئية</span>
+                                                                }
+                                                            </div>
+                                                            <div class="inv-op-dd-sub">
+                                                                العميل: @o.CustomerName
+                                                                @if (!string.IsNullOrWhiteSpace(o.EndCustomerName))
+                                                                {
+                                                                    <span> · العميل النهائي: @o.EndCustomerName</span>
+                                                                }
+                                                                <span> · رقم العملية: <span dir="ltr">@o.OperationNumber</span></span>
+                                                            </div>
+                                                            <div class="inv-op-dd-amount">
+                                                                الإجمالي القابل للفوترة: <strong>@Money(o.BillableRevenue) ج.م</strong>
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                </div>
+                                            }
+                                            else if (_showOpDropdown && !string.IsNullOrWhiteSpace(_opSearch))
+                                            {
+                                                <div class="field-dropdown inv-op-dd" @onmousedown:preventDefault="true">
+                                                    <div class="inv-op-dd-empty">لا توجد عمليات مطابقة لهذا البحث</div>
+                                                </div>
+                                            }
                                         </div>
                                     </div>
                                 </div>
@@ -1291,6 +1333,26 @@
     .inv-op-content { flex: 1; }
     .inv-op-title { font-size: 12.5px; font-weight: 800; color: #1e3a8a; }
 
+    /* #104 — منتقي العمليات القابل للبحث (نفس عائلة field-dropdown في النموذج) */
+    .inv-op-search { position: relative; }
+    .inv-op-dd { max-height: 288px; }
+    .inv-op-dd-item {
+        display: block; padding: 9px 12px;
+        border-bottom: 1px solid #eef2f7;
+    }
+    .inv-op-dd-item:last-child { border-bottom: none; }
+    .inv-op-dd-item:hover { font-weight: inherit; }
+    .inv-op-dd-main { display: flex; align-items: center; gap: 8px; }
+    .inv-op-dd-ref { font-size: 13px; font-weight: 800; color: var(--fc-text); }
+    .inv-op-dd-tag {
+        font-size: 10.5px; font-weight: 800; color: #b45309;
+        background: rgba(217, 119, 6, 0.12); border-radius: 20px; padding: 2px 9px;
+    }
+    .inv-op-dd-sub { font-size: 11.5px; color: #66788f; margin-top: 2px; }
+    .inv-op-dd-amount { font-size: 11.5px; color: #66788f; margin-top: 1px; }
+    .inv-op-dd-amount strong { color: var(--fc-blue); }
+    .inv-op-dd-empty { padding: 10px 12px; font-size: 12px; color: #8899ae; }
+
     .inv-manual-card {
         background: #fbfcfe; border: 1px solid #e3eaf3;
         border-radius: 12px; padding: 16px 18px; margin-bottom: 22px;
@@ -1575,7 +1637,10 @@
 
     private Form     _f      = new();
     private LineForm _manual = new();
-    private long     _pickOp;
+    /* #104 — حالة منتقي العمليات القابل للبحث */
+    private string      _opSearch          = "";
+    private bool        _showOpDropdown;
+    private List<OpRef> _filteredOps       = new();
 
     private List<Cust>  _customers         = new();
     private List<Cust>  _filteredCustomers = new();
@@ -1772,6 +1837,10 @@
         _focusedItemIndex = -1;
         _f.Items = new();
         _ops = await SafeGetT<OpRef>($"api/invoices/billable-operations?customerId={_f.CustomerId}");
+        /* #104 — بحث منتقي العمليات يبدأ نظيفًا مع كل عميل */
+        _opSearch = "";
+        _filteredOps = new();
+        _showOpDropdown = false;
         StateHasChanged();
 
         /* 🔴 #107 — لازم **بعد** `_f.Items = new()` اللي فوق: ‏`PickCustomer` بيفضّي
@@ -1832,6 +1901,10 @@
         _filteredCustomers = _customers.Take(20).ToList();
         _f.Items = new();
         _ops = new();
+        /* #104 — تصفير بحث منتقي العمليات مع مسح العميل */
+        _opSearch = "";
+        _filteredOps = new();
+        _showOpDropdown = false;
         /* #107 — مسح العميل ⇒ التحويل يرجع مستني اختيار من جديد */
         _convPending = FromSupplierInvoice is not null;
     }
@@ -1864,11 +1937,60 @@
     }
 
     /* ── Operations Lines Import ── */
-    private async Task OnPickOp(ChangeEventArgs e)
+    /* #104 — بحث منتقي العمليات: يطابق رقم الحجز المدخل واسم العميل والعميل
+       النهائي ورقم العملية، بنفس تطبيع بحث العميل */
+    private void OnOpSearch(ChangeEventArgs e)
     {
-        var id = long.TryParse(e.Value?.ToString(), out var v) && v > 0 ? v : 0;
-        if (id == 0) return;
-        await ImportOperationAsync(id);
+        _opSearch = e.Value?.ToString() ?? "";
+        _showOpDropdown = true;
+        FilterOps(_opSearch);
+    }
+
+    private void FilterOps(string search)
+    {
+        if (string.IsNullOrWhiteSpace(search))
+        {
+            _filteredOps = _ops.Take(20).ToList();
+            return;
+        }
+
+        var normalized = NormalizeArabic(search.Trim());
+        _filteredOps = _ops
+            .Where(o => NormalizeArabic(o.BookingReference ?? "").Contains(normalized) ||
+                        NormalizeArabic(o.OperationNumber).Contains(normalized) ||
+                        NormalizeArabic(o.CustomerName).Contains(normalized) ||
+                        NormalizeArabic(o.EndCustomerName ?? "").Contains(normalized))
+            .Take(20)
+            .ToList();
+    }
+
+    private void OnOpInputFocus()
+    {
+        _showOpDropdown = true;
+        FilterOps(_opSearch);
+    }
+
+    private async Task OnOpInputBlur()
+    {
+        // ننتظر قليلاً للسماح لـ mousedown بتسجيل الاختيار قبل إخفاء القائمة
+        await Task.Delay(200);
+        _showOpDropdown = false;
+    }
+
+    private void ClearOpSearch()
+    {
+        _opSearch = "";
+        _showOpDropdown = false;
+        _filteredOps = new();
+    }
+
+    /* الاختيار من المنتقي يسلك نفس مسار الاختيار من القائمة القديمة تمامًا:
+       استيراد بنود إيرادات العملية إلى جدول الفاتورة */
+    private async Task PickOpAsync(OpRef o)
+    {
+        _opSearch = o.BookingReference ?? o.OperationNumber;
+        _showOpDropdown = false;
+        await ImportOperationAsync(o.OperationId);
     }
 
     private async Task ImportOperationAsync(long id)
@@ -1880,16 +2002,54 @@
                 Snackbar.Add("بنود هذه العملية مُدرجة بالفعل — احذفها من الجدول أولاً لإعادة إدراجها", Severity.Warning);
                 return;
             }
-            var lines = await Http.GetFromJsonAsync<List<LineForm>>($"api/invoices/operations/{id}/lines");
-            if (lines is null || lines.Count == 0)
-            { 
-                Snackbar.Add("هذه العملية لا تحتوي على بنود إيرادات", Severity.Warning); 
-                return; 
-            }
+            var lines = await Http.GetFromJsonAsync<List<LineForm>>($"api/invoices/operations/{id}/lines")
+                        ?? new List<LineForm>();
             _f.Items.AddRange(lines);
-            Snackbar.Add($"تم إدراج {lines.Count} بنود بنجاح من العملية", Severity.Success);
+            /* #105 — مصروفات العملية المحمّلة على العميل بتتحمّل تلقائيًا مع
+               بنود إيراداتها، من غير ما المستخدم يختار العملية تاني في قسم
+               التحميل اليدوي ولا يعلّم على كل مصروف لوحده */
+            var bxCount = await AutoLoadExpensesAsync(id);
+            if (lines.Count == 0 && bxCount == 0)
+            {
+                Snackbar.Add("هذه العملية لا تحتوي على بنود إيرادات ولا مصروفات قابلة للتحميل", Severity.Warning);
+                return;
+            }
+            Snackbar.Add(bxCount > 0
+                ? $"تم إدراج {lines.Count} بند إيرادات و{bxCount} بند مصروفات محمّلة من العملية"
+                : $"تم إدراج {lines.Count} بنود بنجاح من العملية", Severity.Success);
         }
         catch (Exception ex) { Snackbar.Add("فشل استيراد العملية: " + ex.Message, Severity.Error); }
+    }
+
+    /* #105 — التحميل التلقائي لمصروفات العملية: نفس تحويل «أضف المحدد»
+       اليدوي حرفيًا (ExpenseId + القيمة المحمّلة سعر وحدة + ضريبتها المباشرة)،
+       مع تخطي أي مصروف موجود كبند في الجدول أصلًا (منع التكرار عند إعادة
+       الاختيار)، ومزامنة قسم التحميل اليدوي على نفس العملية بحيث يعرض
+       الباقي فقط ويبدأ من نفس النقطة. */
+    private async Task<int> AutoLoadExpensesAsync(long operationId)
+    {
+        _pickOpBx = operationId;
+        _bxSel.Clear();
+        var list = await SafeGetT<BxExpense>($"api/invoices/billable-expenses?operationId={operationId}");
+        var existing = _f.Items.Where(l => l.ExpenseId is not null)
+                               .Select(l => l.ExpenseId!.Value).ToHashSet();
+        var fresh = list.Where(x => !existing.Contains(x.ExpenseId)).ToList();
+        foreach (var x in fresh)
+        {
+            _f.Items.Add(new LineForm
+            {
+                OperationId = operationId,
+                Description = BxLineDescription(x),
+                Quantity  = 1,
+                UnitPrice = x.BillableAmount,
+                TaxRate   = x.BillableTaxRate,
+                ExpenseId = x.ExpenseId
+            });
+        }
+        var nowInForm = _f.Items.Where(l => l.ExpenseId is not null)
+                                .Select(l => l.ExpenseId!.Value).ToHashSet();
+        _bxList = list.Where(x => !nowInForm.Contains(x.ExpenseId)).ToList();
+        return fresh.Count;
     }
 
     /* ── Manual Lines ── */
@@ -2197,7 +2357,7 @@
         Snackbar.Add($"أُضيف {picked.Count} بند من المصروفات — راجعه ثم احفظ الفاتورة", Severity.Success);
     }
 
-    public class OpRef { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; public string CustomerName { get; set; } = ""; public decimal RevenueNet { get; set; } public string? InvoiceNumber { get; set; } }
+    public class OpRef { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; public string CustomerName { get; set; } = ""; public decimal RevenueNet { get; set; } public string? InvoiceNumber { get; set; } /* #104 */ public string? BookingReference { get; set; } public string? EndCustomerName { get; set; } public decimal BillableRevenue { get; set; } public bool IsPartiallyInvoiced { get; set; } }
 
     public class Detail
     {

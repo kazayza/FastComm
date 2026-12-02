@@ -29,6 +29,25 @@
             <span class="tb-cust">@(_e.Invoice.DisplayCustomerName ?? _e.Invoice.CustomerName)</span>
         }
     </div>
+    @* #104 — نمط الطباعة: الفاتورة كاملة أو الخدمات فقط أو المصروفات والإيصالات فقط *@
+    <div class="tb-mode-group" role="group" aria-label="نمط الطباعة">
+        <button type="button" class="tb-mode-btn @(_printMode == "all" ? "is-active" : "")"
+                @onclick="@(() => _printMode = "all")">الكل</button>
+        <button type="button" class="tb-mode-btn @(_printMode == "services" ? "is-active" : "")"
+                @onclick="@(() => _printMode = "services")">الخدمات فقط</button>
+        <button type="button" class="tb-mode-btn @(_printMode == "expenses" ? "is-active" : "")"
+                @onclick="@(() => _printMode = "expenses")">المصروفات والإيصالات فقط</button>
+    </div>
+    @* #104 — إظهار أرقام الحاويات في الطباعة (مفعّل افتراضيًا) *@
+    <label class="tb-cont-toggle">
+        <input type="checkbox" @bind="_showContainers" />
+        <span>إظهار أرقام الحاويات</span>
+    </label>
+    @* #105 — دمج بنود المصروفات المتشابهة في بند واحد (طباعة فقط، مفعّل افتراضيًا) *@
+    <label class="tb-cont-toggle">
+        <input type="checkbox" @bind="_mergeSimilar" />
+        <span>دمج البنود المتشابهة</span>
+    </label>
     <button class="tb-print-btn" @onclick="Print">
         <svg viewBox="0 0 24 24" width="16" height="16"
              fill="none" stroke="currentColor" stroke-width="2">
@@ -110,6 +129,11 @@ else
                 <div class="inv-doc-title">@DocTitle</div>
                 <div class="inv-doc-number">@_e.Invoice.InvoiceNumber</div>
                 <div class="@TaxBadgeCls">@TaxBadgeText</div>
+                @* #104 — وسم النسخة الجزئية عند اختيار نمط طباعة جزئي *@
+                @if (PartialStamp is not null)
+                {
+                    <div class="inv-partial-stamp">@PartialStamp</div>
+                }
             </div>
 
             @* Logo — LEFT (في الـ RTL ده اليسار الفعلي) *@
@@ -210,6 +234,33 @@ else
         }
 
 
+        @* #104 — أرقام حاويات كل عملية: سطر واحد ملتف أسفل بيانات الحجز
+           وقبل جدول البنود، ويُخفى كليًا عند إيقاف مفتاح «إظهار أرقام الحاويات» *@
+        @if (_showContainers && _e.Invoice.OperationInfos is not null)
+        {
+            var opsWithCont = _e.Invoice.OperationInfos
+                .Where(o => o.ContainerNumbers is not null && o.ContainerNumbers.Count > 0).ToList();
+            @if (opsWithCont.Count > 0)
+            {
+                <div class="inv-containers-block">
+                    @foreach (var op in opsWithCont)
+                    {
+                        <div class="inv-containers-line">
+                            @if (opsWithCont.Count > 1 && !string.IsNullOrWhiteSpace(op.BookingReference))
+                            {
+                                <span class="inv-containers-ref">حاويات الحجز <span dir="ltr">@op.BookingReference</span>:</span>
+                            }
+                            else
+                            {
+                                <span class="inv-containers-ref">الحاويات:</span>
+                            }
+                            <span class="inv-containers-nums" dir="ltr">@string.Join(" ، ", op.ContainerNumbers)</span>
+                        </div>
+                    }
+                </div>
+            }
+        }
+
         @* ── ITEMS TABLE ── *@
         <table class="inv-items-table">
             <thead>
@@ -227,7 +278,7 @@ else
                 @{
                     var rowIdx = 0;
                 }
-                @foreach (var l in _e.Items)
+                @foreach (var l in DisplayItems)
                 {
                     rowIdx++;
                     <tr class="@(rowIdx % 2 == 0 ? "row-alt" : "")">
@@ -243,6 +294,18 @@ else
                             {
                                 <div class="item-route">@RouteOf(l)</div>
                             }
+                            @* #104 — في نمط «المصروفات والإيصالات» يظهر إيصال البند معه *@
+                            @* #105 — البند المدمج بيحمل إيصالات كل بنوده المدمجة في
+                               سطر واحد وبيظهر في كل الأنماط (مراجعها مابتتكررش في
+                               البيان بعد الدمج، فالسطر ده هو ضمان عدم ضياعها) *@
+                            @if (l.MergedReceipts is not null)
+                            {
+                                <div class="item-receipt">@l.MergedReceipts</div>
+                            }
+                            else if (_printMode == "expenses" && ReceiptOf(l) is not null)
+                            {
+                                <div class="item-receipt">@ReceiptOf(l)</div>
+                            }
                         </td>
                         <td class="col-qty num-cell" dir="ltr">@l.Quantity.ToString("0.###")</td>
                         <td class="col-price num-cell" dir="ltr">@Money(l.UnitPrice)</td>
@@ -251,7 +314,7 @@ else
                         <td class="col-total num-cell bold-cell" dir="ltr">@Money(l.LineTotal)</td>
                     </tr>
                 }
-                @if (!_e.Items.Any())
+                @if (!DisplayItems.Any())
                 {
                     <tr>
                         <td colspan="7" class="empty-row">لا توجد بنود</td>
@@ -277,28 +340,29 @@ else
             <div class="inv-totals-box">
                 <div class="total-row">
                     <span class="total-label">المجموع قبل الضريبة</span>
-                    <span class="total-val" dir="ltr">@Money(_e.Invoice.SubTotal)</span>
+                    <span class="total-val" dir="ltr">@Money(DisplaySubTotal)</span>
                 </div>
-                @if (_e.Invoice.DiscountTotal > 0)
+                @if (DisplayDiscountTotal > 0)
                 {
                     <div class="total-row">
                         <span class="total-label">الخصم الإجمالي</span>
-                        <span class="total-val discount-val" dir="ltr">(@Money(_e.Invoice.DiscountTotal))</span>
+                        <span class="total-val discount-val" dir="ltr">(@Money(DisplayDiscountTotal))</span>
                     </div>
                 }
                 <div class="total-row">
                     <span class="total-label">الضريبة</span>
-                    <span class="total-val" dir="ltr">@Money(_e.Invoice.TaxTotal)</span>
+                    <span class="total-val" dir="ltr">@Money(DisplayTaxTotal)</span>
                 </div>
                 <div class="total-divider"></div>
                 <div class="total-row total-grand">
                     <span class="total-label">الإجمالي المستحق</span>
                     <span class="total-val grand-val" dir="ltr">
-                        @Money(_e.Invoice.GrandTotal)
+                        @Money(DisplayGrandTotal)
                         <small>@_e.Invoice.CurrencyCode</small>
                     </span>
                 </div>
-                @if (_e.Invoice.PaidAmount > 0)
+                @* المسدّد والمتبقي يخصان الفاتورة كاملة — لا يظهران في النسخ الجزئية *@
+                @if (!IsPartial && _e.Invoice.PaidAmount > 0)
                 {
                     <div class="total-divider dashed"></div>
                     <div class="total-row">
@@ -383,6 +447,46 @@ else
         transition: all .15s ease;
     }
     .tb-print-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(30,110,245,.36); }
+
+    /* #104 — محدد نمط الطباعة ومفتاح الحاويات في شريط الأدوات */
+    .tb-mode-group {
+        display: inline-flex; align-items: center; gap: 2px;
+        background: #f0f4fa; border: 1px solid #d8e2f0; border-radius: 9px; padding: 3px;
+    }
+    .tb-mode-btn {
+        border: 0; border-radius: 7px; background: transparent;
+        color: #6b7d95; font-family: inherit;
+        font-size: 12px; font-weight: 700; cursor: pointer;
+        padding: 6px 12px; transition: all .15s ease; white-space: nowrap;
+    }
+    .tb-mode-btn:hover { color: #1c2c44; }
+    .tb-mode-btn.is-active { background: #fff; color: #1558d6; box-shadow: 0 1px 4px rgba(15,41,82,.14); }
+
+    .tb-cont-toggle {
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: 12px; font-weight: 700; color: #344258; cursor: pointer;
+        white-space: nowrap;
+    }
+    .tb-cont-toggle input { width: 16px; height: 16px; accent-color: #1558d6; cursor: pointer; }
+
+    /* #104 — وسم النسخة الجزئية أسفل عنوان المستند */
+    .inv-partial-stamp {
+        display: inline-block; margin-top: 6px;
+        border: 1.5px solid #b45309; color: #b45309; border-radius: 6px;
+        padding: 2px 10px; font-size: 9pt; font-weight: 800;
+    }
+
+    /* #104 — كتلة أرقام الحاويات قبل جدول البنود */
+    .inv-containers-block {
+        margin: 0 0 10px; padding: 8px 12px;
+        border: 1px solid #e4eaf3; border-radius: 8px; background: #f8fafd;
+    }
+    .inv-containers-line { font-size: 9.5pt; color: #344258; line-height: 1.9; }
+    .inv-containers-ref { font-weight: 800; color: #1558d6; margin-left: 6px; }
+    .inv-containers-nums { font-family: "Inter", Arial, sans-serif; letter-spacing: .2px; }
+
+    /* #104 — سطر إيصال بند المصروف في نمط المصروفات والإيصالات */
+    .item-receipt { font-size: 8.5pt; color: #b45309; font-weight: 700; margin-top: 2px; }
 
     /* ================================================================
        LOADING / ERROR
@@ -839,6 +943,148 @@ else
     private CompanyInfo _co = new();
     private bool _loading = true;
 
+    /* #104 — حالة الطباعة: النمط (الكل/خدمات/مصروفات وإيصالات) ومفتاح الحاويات.
+       حالة واجهة فقط، لا تُحفظ في أي إعدادات. */
+    private string _printMode = "all";
+    private bool _showContainers = true;
+    /* #105 — دمج البنود المتشابهة في الطباعة (مفعّل افتراضيًا) */
+    private bool _mergeSimilar = true;
+
+    private bool IsPartial => _printMode != "all";
+
+    private string? PartialStamp => _printMode switch
+    {
+        "services" => "نسخة جزئية — الخدمات فقط",
+        "expenses" => "نسخة جزئية — المصروفات والإيصالات فقط",
+        _          => null
+    };
+
+    /* البنود المعروضة بحسب النمط: بند الخدمة بلا مصروف مرتبط، وبند المصروف
+       هو ما له ExpenseId. وبعد ترشيح النمط بييجي دمج #105 لو مفعّل. */
+    private List<Line> DisplayItems
+    {
+        get
+        {
+            var filtered = _e is null
+                ? new List<Line>()
+                : _printMode switch
+                {
+                    "services" => _e.Items.Where(l => l.ExpenseId is null).ToList(),
+                    "expenses" => _e.Items.Where(l => l.ExpenseId is not null).ToList(),
+                    _          => _e.Items
+                };
+            return _mergeSimilar ? MergeSimilar(filtered) : filtered;
+        }
+    }
+
+    /* #105 — دمج بنود المصروفات المتشابهة (عرض الطباعة فقط — البيانات الأصلية
+       مابتتلمسش): البنود اللي بتتطابق في (العملية + البيان بدون جزء الإيصال +
+       سعر الوحدة + نسبة الضريبة) بتتعرض كبند واحد في موضع أول ظهور لها:
+       الكمية = مجموع الكميات، والخصم والمجاميع = مجموع مجاميع البنود،
+       فإعادة حساب الإجماليات من البنود المعروضة بتفضل مطابقة تمامًا.
+       بنود الخدمات (ExpenseId خالٍ) مابتتدمجش أبدًا. */
+    private static List<Line> MergeSimilar(List<Line> items)
+    {
+        var result = new List<Line>();
+        var byKey = new Dictionary<(long?, string, decimal, decimal), (Line Merged, List<Line> Parts)>();
+        foreach (var l in items)
+        {
+            if (l.ExpenseId is null) { result.Add(l); continue; }
+            var key = (l.OperationId, MergeKeyDescription(l), l.UnitPrice, l.TaxRate);
+            if (!byKey.TryGetValue(key, out var entry))
+            {
+                var copy = CloneLine(l);
+                entry = (copy, new List<Line> { l });
+                byKey[key] = entry;
+                result.Add(copy);
+            }
+            else
+            {
+                var m = entry.Merged;
+                m.Quantity     += l.Quantity;
+                m.Discount     += l.Discount;
+                m.LineSubtotal += l.LineSubtotal;
+                m.LineTax      += l.LineTax;
+                m.LineTotal    += l.LineTotal;
+                entry.Parts.Add(l);
+            }
+        }
+        foreach (var (merged, parts) in byKey.Values)
+        {
+            if (parts.Count < 2) continue;
+            merged.Description     = MergeKeyDescription(parts[0]);
+            merged.ReceiptTypeName = null;
+            merged.ReferenceNumber = null;
+            merged.MergedReceipts  = MergedReceiptsOf(parts);
+        }
+        return result;
+    }
+
+    /* مفتاح الدمج: البيان المعروض نفسه لكن من غير جزء الإيصال الافتتاحي —
+       نوع الإيصال ورقمه بيختلفوا من مصروف للتاني رغم تطابق البند، وهما اللي
+       بيتجمعوا في سطر الإيصالات المدمج بدل ما يمنعوا الدمج */
+    private static string MergeKeyDescription(Line l)
+    {
+        var desc = string.IsNullOrWhiteSpace(l.ServiceName)
+            ? StripExpenseCode(l.Description)
+            : l.ServiceName.Trim();
+        if (!string.IsNullOrWhiteSpace(l.ReceiptTypeName) || !string.IsNullOrWhiteSpace(l.ReferenceNumber))
+        {
+            var sep = desc.IndexOf(" — ", StringComparison.Ordinal);
+            if (sep > 0 && desc[..sep].StartsWith("إيصالات", StringComparison.Ordinal))
+                desc = desc[(sep + 3)..].Trim();
+        }
+        return desc;
+    }
+
+    /* سطر إيصالات البند المدمج: متجمعة بنوع الإيصال وكل الأرقام المرجعية
+       مذكورة بالترتيب — مفيش مرجع بيقع في الدمج */
+    private static string? MergedReceiptsOf(List<Line> parts)
+    {
+        var segs = new List<string>();
+        foreach (var g in parts
+            .Where(l => !string.IsNullOrWhiteSpace(l.ReceiptTypeName) || !string.IsNullOrWhiteSpace(l.ReferenceNumber))
+            .GroupBy(l => string.IsNullOrWhiteSpace(l.ReceiptTypeName) ? "إيصال" : l.ReceiptTypeName!.Trim()))
+        {
+            var refs = g.Where(l => !string.IsNullOrWhiteSpace(l.ReferenceNumber))
+                        .Select(l => l.ReferenceNumber!.Trim()).Distinct().ToList();
+            segs.Add(refs.Count > 0 ? $"{g.Key} {string.Join("، ", refs)}" : g.Key);
+        }
+        return segs.Count == 0 ? null : "الإيصالات: " + string.Join(" — ", segs);
+    }
+
+    private static Line CloneLine(Line l) => new()
+    {
+        ServiceName = l.ServiceName, InvoiceItemId = l.InvoiceItemId,
+        OperationId = l.OperationId, OperationNumber = l.OperationNumber,
+        ServiceId = l.ServiceId, Description = l.Description,
+        Quantity = l.Quantity, UnitPrice = l.UnitPrice, Discount = l.Discount,
+        TaxRateId = l.TaxRateId, TaxRate = l.TaxRate,
+        LineSubtotal = l.LineSubtotal, LineTax = l.LineTax, LineTotal = l.LineTotal,
+        PortName = l.PortName, DestinationName = l.DestinationName, TahteeqName = l.TahteeqName,
+        ExpenseId = l.ExpenseId, ReceiptTypeName = l.ReceiptTypeName, ReferenceNumber = l.ReferenceNumber
+    };
+
+    /* في النمط الكامل تبقى إجماليات الفاتورة كما هي؛ وفي الأنماط الجزئية
+       تُعاد حسابها من البنود المعروضة فقط حتى لا تضلل النسخة الجزئية. */
+    private decimal DisplaySubTotal => IsPartial
+        ? DisplayItems.Sum(l => l.LineSubtotal) : _e!.Invoice.SubTotal;
+    private decimal DisplayDiscountTotal => IsPartial
+        ? DisplayItems.Sum(l => l.Discount) : _e!.Invoice.DiscountTotal;
+    private decimal DisplayTaxTotal => IsPartial
+        ? DisplayItems.Sum(l => l.LineTax) : _e!.Invoice.TaxTotal;
+    private decimal DisplayGrandTotal => IsPartial
+        ? DisplayItems.Sum(l => l.LineTotal) : _e!.Invoice.GrandTotal;
+
+    /* #104 — سطر إيصال بند المصروف: نوع الإيصال ورقمه المرجعي إن وُجدا */
+    private static string? ReceiptOf(Line l)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(l.ReceiptTypeName)) parts.Add(l.ReceiptTypeName.Trim());
+        if (!string.IsNullOrWhiteSpace(l.ReferenceNumber)) parts.Add(l.ReferenceNumber.Trim());
+        return parts.Count == 0 ? null : "الإيصال: " + string.Join(" — ", parts);
+    }
+
     public class Line
     {
         /* #103 — اسم الخدمة: بيظهر في عمود البيان بدل Description */
@@ -860,6 +1106,22 @@ else
         public string? PortName       { get; set; }
         public string? DestinationName { get; set; }
         public string? TahteeqName    { get; set; }
+        /* #104 — ربط البند بمصروفه (يميز بند المصروف عن بند الخدمة)
+           وبيانات إيصال المصروف */
+        public long?   ExpenseId      { get; set; }
+        public string? ReceiptTypeName { get; set; }
+        public string? ReferenceNumber { get; set; }
+        /* #105 — سطر الإيصالات المدمجة (يُبنى في العرض فقط لبند ناتج عن دمج) */
+        public string? MergedReceipts { get; set; }
+    }
+
+    /* #104 — بيانات عملية واحدة للطباعة: رقم الحجز المدخل وأرقام الحاويات */
+    public class OpPrintInfo
+    {
+        public long         OperationId     { get; set; }
+        public string       OperationNumber { get; set; } = "";
+        public string?      BookingReference { get; set; }
+        public List<string> ContainerNumbers { get; set; } = new();
     }
 
     public class Head
@@ -888,6 +1150,8 @@ else
         public string  CurrencyCode          { get; set; } = "EGP";
         /* #102 — أرقام الحجوزات المرتبطة بالفاتورة */
         public string? BookingNumbers        { get; set; }
+        /* #104 — تفاصيل عمليات الفاتورة للطباعة (الحاويات) */
+        public List<OpPrintInfo> OperationInfos { get; set; } = new();
     }
 
     private static string StripExpenseCode(string? desc)
