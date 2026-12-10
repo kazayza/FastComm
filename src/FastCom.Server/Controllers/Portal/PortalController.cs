@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using FastCom.Domain.Entities;
 using FastCom.Infrastructure.Persistence;
+using FastCom.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -119,7 +120,10 @@ public class PortalController : ControllerBase
             inv.InvoiceNumber, inv.DocumentTypeCode, inv.InvoiceType,
             inv.InvoiceDate, inv.DueDate, inv.Status, inv.PaymentStatus,
             inv.SubTotal, inv.DiscountTotal, inv.TaxTotal, inv.GrandTotal,
-            inv.PaidAmount, inv.GrandTotal - inv.PaidAmount, inv.CurrencyCode, inv.Notes,
+            inv.PaidAmount, inv.GrandTotal - inv.PaidAmount, inv.CurrencyCode,
+            /* #108 — العميل يرى الملاحظات نظيفة: كتلة الحاويات اليدوية لا تصل
+               إلى البوابة داخل نص الملاحظات */
+            ContainerNotes.Extract(inv.Notes).CleanNotes,
             cust.NameAr, cust.CustomerCode, cust.Phone, items, allocs));
     }
 
@@ -207,13 +211,17 @@ public class PortalController : ControllerBase
             }
         }
 
-        rows.AddRange(await _db.Invoices.AsNoTracking()
+        /* #108 — بيان سطر الفاتورة في الكشف = الملاحظات نظيفة من كتلة الحاويات
+           اليدوية (الفصل في الذاكرة بعد جلب الصفوف) */
+        var stmtInvoices = await _db.Invoices.AsNoTracking()
             .Where(i => i.CustomerId == id && !i.IsDeleted && i.InvoiceDate >= f && i.InvoiceDate <= tt
                         && i.Status != "Draft" && i.Status != "Cancelled")
             .OrderBy(i => i.InvoiceDate).ThenBy(i => i.InvoiceId)
-            .Select(i => new PortalStmtLine(i.InvoiceDate, i.DocumentTypeCode == "CreditNote" ? "CreditNote" : "Invoice",
-                                            i.InvoiceNumber, i.Notes ?? "", i.GrandTotal, 0m, 0m))
-            .ToListAsync(ct));
+            .Select(i => new { i.InvoiceDate, i.DocumentTypeCode, i.InvoiceNumber, i.Notes, i.GrandTotal })
+            .ToListAsync(ct);
+        rows.AddRange(stmtInvoices.Select(i => new PortalStmtLine(i.InvoiceDate,
+            i.DocumentTypeCode == "CreditNote" ? "CreditNote" : "Invoice",
+            i.InvoiceNumber, ContainerNotes.Extract(i.Notes).CleanNotes ?? "", i.GrandTotal, 0m, 0m)));
 
         rows.AddRange(await _db.Payments.AsNoTracking()
             .Where(p => p.CustomerId == id && !p.IsDeleted && p.Status == "Posted" && p.PaymentDate >= f && p.PaymentDate <= tt)

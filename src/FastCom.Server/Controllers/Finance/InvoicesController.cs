@@ -58,7 +58,9 @@ public class InvoicesController : ControllerBase
         long? ExpenseId = null, decimal? TaxRate = null);
 
     public record InvoiceUpsert(int CustomerId, string? InvoiceDate, string? DueDate,
-        string? Notes, List<LineIn>? Items, List<long>? OperationIds);
+        string? Notes, List<LineIn>? Items, List<long>? OperationIds,
+        /* #108 — أرقام الحاويات اليدوية (اختياري) — تُدمج في الملاحظات عند الحفظ */
+        string? ContainersText = null);
 
     public record CreditNoteRequest(long OriginalInvoiceId, string? ReasonCode,
         string? InvoiceDate, string? Notes, List<LineIn>? Items);
@@ -102,7 +104,9 @@ public class InvoicesController : ControllerBase
         /* #102 — أرقام الحجوزات المرتبطة بالفاتورة (عن طريق العمليات) — بتظهر في الطباعة */
         string? BookingNumbers,
         /* #104 — تفاصيل كل عملية للطباعة (رقم الحجز المدخل + الحاويات) */
-        List<OpPrintInfo>? OperationInfos = null);
+        List<OpPrintInfo>? OperationInfos = null,
+        /* #108 — أرقام الحاويات اليدوية مفصولة من الملاحظات (قائمة أرقام نظيفة) */
+        List<string>? ManualContainers = null);
 
     public record OpRef(long OperationId, string OperationNumber, string CustomerName,
         decimal RevenueNet, string? InvoiceNumber,
@@ -321,13 +325,19 @@ public class InvoicesController : ControllerBase
                     : x).ToList();
         }
 
+        /* #108 — فصل الحاويات اليدوية من الملاحظات: العميل يستلم ملاحظات نظيفة
+           والأرقام قائمة مستقلة للطباعة والتفاصيل ونموذج التعديل */
+        var (cleanNotes, containersText) = ContainerNotes.Extract(i.Notes);
+        var manualContainers = ContainerNotes.SplitNumbers(containersText);
+
         var detail = new Detail(i.InvoiceId, i.InvoiceNumber, i.DocumentTypeCode, i.InvoiceType,
             i.CustomerId, cust?.NameAr ?? "—", cust?.TaxNumber,
             displayCustomerName,
             Iso(i.InvoiceDate), IsoN(i.DueDate), i.SubTotal, i.DiscountTotal, i.TaxTotal,
             i.GrandTotal, i.PaidAmount, i.GrandTotal - i.PaidAmount,
-            i.Status, i.PaymentStatus, i.Notes, originalNo, i.IssuedAt, i.CurrencyCode,
-            bookingNumbers, opInfos);
+            i.Status, i.PaymentStatus, cleanNotes, originalNo, i.IssuedAt, i.CurrencyCode,
+            bookingNumbers, opInfos,
+            ManualContainers: manualContainers.Count > 0 ? manualContainers : null);
 
         return Ok(new
         {
@@ -554,7 +564,8 @@ public class InvoicesController : ControllerBase
             Status           = "Draft",
             PaymentStatus    = "Unpaid",
             CurrencyCode     = "EGP",
-            Notes            = B(req.Notes),
+            /* #108 — دمج الحاويات اليدوية في الملاحظات (الطول مُتحقق منه في ValidateAsync) */
+            Notes            = ContainerNotes.Compose(B(req.Notes), req.ContainersText),
             CreatedBy        = CurrentUserId()
         };
         // 🔴 Atomicity: الفاتورة + البنود + الربط بالعمليات في معاملة واحدة
@@ -617,11 +628,21 @@ public class InvoicesController : ControllerBase
     [Authorize(Policy = "PERM:INVOICE.EDIT")]
     public async Task<IActionResult> Update(long id, [FromBody] InvoiceUpsert req, CancellationToken ct)
     {
-        var err = await ValidateAsync(req, isCredit: false, excludeInvoiceId: id, ct);
-        if (err is not null) return BadRequest(new { message = err });
-
         var inv = await _db.Invoices.FirstOrDefaultAsync(x => x.InvoiceId == id && !x.IsDeleted, ct);
         if (inv is null) return NotFound(new { message = "الفاتورة مش موجودة" });
+
+        /* #109 — `ContainersText == null` في طلب التعديل معناها «اترك كتلة
+           الحاويات المخزنة كما هي»: حقل الحاويات لا يظهر في نموذج التعديل
+           إلا للفاتورة المحوّلة أو الحاملة لحاويات أصلًا، فغيابه من الطلب
+           ليس مسحًا. تُستكمل القيمة الفعلية من المخزن قبل التحقق والدمج —
+           أما سلسلة فارغة صريحة فتعني مسح الكتلة كما في #108. */
+        var effective = req.ContainersText is null
+            ? req with { ContainersText = ContainerNotes.Extract(inv.Notes).ContainersText }
+            : req;
+
+        var err = await ValidateAsync(effective, isCredit: false, excludeInvoiceId: id, ct);
+        if (err is not null) return BadRequest(new { message = err });
+
         if (inv.Status is not ("Draft" or "Approved"))
             return BadRequest(new { message = "الفاتورة اتصدرت — مافيش تعديل" });
         if (await _db.PaymentAllocations.AnyAsync(a => a.InvoiceId == id, ct))
@@ -640,7 +661,9 @@ public class InvoicesController : ControllerBase
             inv.CustomerId  = req.CustomerId;
             inv.InvoiceDate = D(req.InvoiceDate);
             inv.DueDate     = Dn(req.DueDate) ?? inv.DueDate;
-            inv.Notes       = B(req.Notes);
+            /* #108+#109 — دمج الحاويات اليدوية في الملاحظات بالقيمة الفعلية
+               (المُرسلة أو المحفوظة من المخزن — الطول مُتحقق منه في ValidateAsync) */
+            inv.Notes       = ContainerNotes.Compose(B(effective.Notes), effective.ContainersText);
 
             var rates = await RatesAsync(req.Items!, ct);
             AddLines(inv, req.Items!, rates);
@@ -1210,6 +1233,11 @@ public class InvoicesController : ControllerBase
         if (r.CustomerId <= 0) return "اختار العميل";
         if (r.Items is null || r.Items.Count == 0) return "الفاتورة لازم يكون فيها بند واحد على الأقل";
         if (r.Items.Count > 200) return "بنود كتير — 200 بند أقصى حد";
+
+        /* #108 — حد عمود الملاحظات (1000) بعد دمج كتلة الحاويات اليدوية */
+        var composedNotes = ContainerNotes.Compose(B(r.Notes), r.ContainersText);
+        if (composedNotes is { Length: > ContainerNotes.MaxLength })
+            return "النص الكلي للملاحظات والحاويات تجاوز الحد المسموح — اختصر الملاحظات";
 
         var cust = await _db.Customers.AsNoTracking()
             .FirstOrDefaultAsync(c => c.CustomerId == r.CustomerId && !c.IsDeleted, ct);

@@ -43,6 +43,19 @@
                 </div>
 
                 <div class="bk-hero-right">
+                    @if (_id is not null && _convertedInvoiceNumber is not null)
+                    {
+                        @* #109 — ختم التحويل: هذه الفاتورة حُوّلت إلى فاتورة عميل *@
+                        <span class="bk-hero-chip conv-chip">
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <path d="M17 1l4 4-4 4"/>
+                                <path d="M3 11V9a4 4 0 014-4h14"/>
+                                <path d="M7 23l-4-4 4-4"/>
+                                <path d="M21 13v2a4 4 0 01-4 4H3"/>
+                            </svg>
+                            محوّلة ← @_convertedInvoiceNumber
+                        </span>
+                    }
                     @if (_id is not null)
                     {
                         <span class="bk-hero-chip @StatusBadgeClass(_status)">
@@ -490,6 +503,31 @@
                                 }
                             </div>
 
+                            @* #109 — أرقام حاويات يدوية (اختياري): نُقلت من التاب الأول
+                               إلى أعلى تاب البنود بأمر المالك — تُكتب مع إدخال البنود.
+                               تنتقل مع التحويل لفاتورة العميل (#108). *@
+                            <div class="tab-section-sub-head">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/>
+                                </svg>
+                                أرقام الحاويات (يدوي)
+                            </div>
+
+                            <div class="form-field">
+                                <textarea class="field-input field-textarea"
+                                          rows="3"
+                                          disabled="@Locked"
+                                          placeholder="MSKU-482910-3"
+                                          @onchange="e => _f.ContainersText = OptStr(e.Value)">@_f.ContainersText</textarea>
+                                <div class="field-hint">
+                                    <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                                        <circle cx="8" cy="8" r="6"/>
+                                        <path d="M8 5v3M8 11h.01" stroke-linecap="round"/>
+                                    </svg>
+                                    اختياري — كل رقم في سطر
+                                </div>
+                            </div>
+
                             @if (_f.SupplierId > 0 && !Locked)
                             {
                                 <div class="inv-guar-box">
@@ -505,6 +543,18 @@
                                         </div>
                                     </div>
 
+                                    <div style="margin-top:10px">
+                                        <input type="text" class="field-input"
+                                               placeholder="ابحث باسم العميل أو رقم الحجز…"
+                                               @bind="_guarSearch" @bind:event="oninput" />
+                                    </div>
+
+                                    @if (!string.IsNullOrWhiteSpace(_guarSearch) && FilteredGuarBookings.Count == 0)
+                                    {
+                                        <div class="inv-guar-note">لا نتائج مطابقة</div>
+                                    }
+                                    else
+                                    {
                                     <div class="field-select-wrap" style="margin-top:10px">
                                         <svg class="field-select-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                                             <path d="M4 3h16v4H4zM4 10h16v4H4zM4 17h16v4H4z"/>
@@ -513,12 +563,13 @@
                                                 value="@_pickGuarBooking"
                                                 @onchange="OnPickGuarBooking">
                                             <option value="0">— اختر حجزًا لعرض ضماناته غير المفوترة —</option>
-                                            @foreach (var b in _guarBookings)
+                                            @foreach (var b in FilteredGuarBookings)
                                             {
-                                                <option value="@b.BookingId">@b.BookingNumber — @b.CustomerName · @b.LineCount سطر · @Money(b.TotalGuarantee) ج.م</option>
+                                                <option value="@b.BookingId">@GuarRef(b) — @b.CustomerName · @b.LineCount سطر · @Money(b.TotalGuarantee) ج.م</option>
                                             }
                                         </select>
                                     </div>
+                                    }
 
                                     @if (_guarLoading)
                                     {
@@ -882,6 +933,9 @@
         background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2);
         font-size: 11.5px; color: #fff;
     }
+
+    /* #109 — شارة ختم التحويل في الهيرو (ذهبية) */
+    .conv-chip       { background: rgba(234,179,8,.25); color: #fde68a; border: 1px solid rgba(234,179,8,.35); }
 
     .badge-draft     { background: rgba(255,255,255,.12); color: rgba(255,255,255,.8); border: 1px solid rgba(255,255,255,.2); }
     .badge-approved  { background: rgba(59,130,246,.25); color: #93c5fd; border: 1px solid rgba(59,130,246,.3); }
@@ -1270,6 +1324,9 @@
     private long?   _id;
     private string  _number    = "";
     private string  _status    = "Draft";
+    /* #109 — ختم التحويل لفاتورة عميل (للعرض فقط) */
+    private string? _convertedInvoiceNumber;
+    private string? _convertedDate;
     private int     _activeTab = 0;
     private bool    _fabOpen;
 
@@ -1359,6 +1416,9 @@
 
             _number = d.SupplierInvoiceNumber;
             _status = d.Status;
+            /* #109 — ختم التحويل لفاتورة عميل (يظهر في الهيرو) */
+            _convertedInvoiceNumber = d.ConvertedInvoiceNumber;
+            _convertedDate          = d.ConvertedDate;
 
             _f = new Form
             {
@@ -1367,7 +1427,8 @@
                 InvoiceDate       = d.InvoiceDate,
                 DueDate           = d.DueDate,
                 SupplierRefNumber = d.SupplierRefNumber,
-                Notes             = d.Notes
+                Notes             = d.Notes,
+                ContainersText    = d.ContainersText
             };
 
             _supplierSearch = d.SupplierName;
@@ -1550,10 +1611,32 @@
     {
         public long    BookingId       { get; set; }
         public string  BookingNumber   { get; set; } = "";
+        /* #110 — مرجع الحجز الذي كتبه المستخدم (يُحلّ خادميًا إلى رقم النظام عند فراغه) */
+        public string  BookingReference { get; set; } = "";
         public string  CustomerName    { get; set; } = "";
         public int     LineCount       { get; set; }
         public decimal TotalGuarantee  { get; set; }
     }
+
+    /* ── بحث منتقي الضمان — #110 ── */
+    private string _guarSearch = "";
+
+    private List<GuarBooking> FilteredGuarBookings
+    {
+        get
+        {
+            var s = _guarSearch.Trim();
+            if (s.Length == 0) return _guarBookings;
+            return _guarBookings.Where(b =>
+                b.CustomerName.Contains(s, StringComparison.OrdinalIgnoreCase)
+                || GuarRef(b).Contains(s, StringComparison.OrdinalIgnoreCase)
+                || b.BookingNumber.Contains(s, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+    }
+
+    /* #110 — المرجع المعروض: ما كتبه المستخدم، وإلا رقم النظام */
+    private static string GuarRef(GuarBooking b) =>
+        string.IsNullOrWhiteSpace(b.BookingReference) ? b.BookingNumber : b.BookingReference;
 
     public class GuarLine
     {
@@ -1567,6 +1650,7 @@
     private async Task LoadGuarBookings()
     {
         _guarBookings = new();
+        _guarSearch = "";
         _pickGuarBooking = null;
         _guarList = new();
         _guarSel.Clear();
@@ -1619,7 +1703,7 @@
             _lines.Add(new Line
             {
                 Description = "ضمان حاوية — " + x.ContainerTypeName
-                              + (bk is null ? "" : " · حجز " + bk.BookingNumber),
+                              + (bk is null ? "" : " · حجز " + GuarRef(bk)),
                 Quantity    = x.Quantity,
                 UnitPrice   = x.GuaranteePerContainer,
                 BookingContainerLineId = x.BookingContainerLineId
@@ -1649,6 +1733,7 @@
             dueDate           = _f.DueDate,
             supplierRefNumber = _f.SupplierRefNumber,
             notes             = _f.Notes,
+            containersText    = _f.ContainersText,
             lines             = lines.Select(l => new
             {
                 tripId        = (long?)null,
@@ -1702,6 +1787,8 @@
         public string? DueDate           { get; set; }
         public string? SupplierRefNumber { get; set; }
         public string? Notes             { get; set; }
+        /* #108 — أرقام الحاويات اليدوية */
+        public string? ContainersText    { get; set; }
     }
 
     public class Line
@@ -1732,6 +1819,11 @@
         public string  Status                { get; set; } = "";
         public string  PaymentStatus         { get; set; } = "";
         public string? Notes                 { get; set; }
+        /* #108 — أرقام الحاويات اليدوية */
+        public string? ContainersText        { get; set; }
+        /* #109 — ختم التحويل لفاتورة عميل */
+        public string? ConvertedInvoiceNumber { get; set; }
+        public string? ConvertedDate          { get; set; }
         public List<LineRes> Lines           { get; set; } = new();
     }
 

@@ -529,7 +529,8 @@ public class TreasuryController : ControllerBase
         var lines = invoices
             .Select(i => new StmtLine(i.InvoiceDate.ToDateTime(TimeOnly.MinValue),
                 i.DocumentTypeCode == "CreditNote" ? "CreditNote" : "Invoice",
-                i.InvoiceNumber, i.Notes, i.GrandTotal, 0, 0))
+                /* #108 — بيان سطر الفاتورة = ملاحظاتها نظيفة من كتلة الحاويات اليدوية */
+                i.InvoiceNumber, ContainerNotes.Extract(i.Notes).CleanNotes, i.GrandTotal, 0, 0))
             .Concat(payments.Select(p => new StmtLine(p.PaymentDate.ToDateTime(TimeOnly.MinValue),
                 "Payment", p.PaymentNumber,
                 p.ChequeNumber != null ? "شيك " + p.ChequeNumber : p.Notes, 0, p.Amount, 0)))

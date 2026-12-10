@@ -325,7 +325,7 @@
                                    أزرار الإجراءات عليها `stopPropagation` عشان ما تعملش حاجتين. *@
                                 <tr class="si-row-open @(i.Status == "Cancelled" ? "row-cancelled" : "") @(isOverdue ? "row-overdue" : "")"
                                     @onclick="() => Edit(i)"
-                                    title="دوس لفتح الفاتورة">
+                                    title="اضغط لفتح الفاتورة">
 
                                     <td class="td-start">
                                         <div class="si-inv-cell">
@@ -420,6 +420,16 @@
                                             <span class="si-chip-dot @StatusDotClass(i.Status)" aria-hidden="true"></span>
                                             @StatusAr(i.Status)
                                         </span>
+                                        @* #109 — شارة «محوّلة»: ختم التحويل المسجل على الفاتورة *@
+                                        @if (i.ConvertedInvoiceNumber is not null)
+                                        {
+                                            <div style="margin-top:5px">
+                                                <span class="si-chip @(i.ConvertedInvoiceCancelled ? "chip-converted-off" : "chip-converted")"
+                                                      title="حُوّلت إلى فاتورة عميل @i.ConvertedInvoiceNumber بتاريخ @i.ConvertedDate">
+                                                    محوّلة ← @i.ConvertedInvoiceNumber@(i.ConvertedInvoiceCancelled ? " (ملغية)" : "")
+                                                </span>
+                                            </div>
+                                        }
                                     </td>
 
                                     <td>
@@ -487,6 +497,23 @@
                                                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                                                         <path d="M9 12l2 2 4-4"/>
                                                         <circle cx="12" cy="12" r="10"/>
+                                                    </svg>
+                                                </button>
+                                            }
+
+                                            @* ── #109 إلغاء الاعتماد — يظهر فقط حين يقول الخادم
+                                               إنه متاح لهذا الصف (أدمن + معتمدة + بلا دفعات)،
+                                               والنقطة نفسها تعيد فرض الشروط كلها ── *@
+                                            @if (i.CanUnapprove)
+                                            {
+                                                <button class="si-act-btn act-unapprove"
+                                                        @onclick="() => AskUnapprove(i)" @onclick:stopPropagation="true"
+                                                        title="إلغاء الاعتماد"
+                                                        aria-label="إلغاء اعتماد @i.SupplierInvoiceNumber"
+                                                        disabled="@_busy">
+                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                                                        <path d="M9 14L4 9l5-5"/>
+                                                        <path d="M4 9h10.5a5.5 5.5 0 015.5 5.5v0a5.5 5.5 0 01-5.5 5.5H11" stroke-linecap="round"/>
                                                     </svg>
                                                 </button>
                                             }
@@ -593,6 +620,84 @@
                             <path d="M15 9l-6 6M9 9l6 6" stroke-linecap="round"/>
                         </svg>
                         <span>تأكيد الإلغاء</span>
+                    }
+                </button>
+            </div>
+
+        </div>
+    </div>
+}
+
+
+@* ═══════════════════════════════════════════
+   MODAL — #109 تأكيد إلغاء الاعتماد
+═══════════════════════════════════════════ *@
+@if (_unapproveTarget is not null)
+{
+    <div class="si-modal-backdrop" @onclick="() => _unapproveTarget = null"
+         role="dialog" aria-modal="true" aria-label="تأكيد إلغاء اعتماد الفاتورة">
+        <div class="si-modal" @onclick:stopPropagation="true">
+
+            <div class="si-modal-head">
+                <div class="si-modal-icon cancel-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M9 14L4 9l5-5"/>
+                        <path d="M4 9h10.5a5.5 5.5 0 015.5 5.5v0a5.5 5.5 0 01-5.5 5.5H11" stroke-linecap="round"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="si-modal-title">تأكيد إلغاء اعتماد فاتورة المورد</div>
+                    <div class="si-modal-sub">@_unapproveTarget.SupplierInvoiceNumber · @_unapproveTarget.SupplierName</div>
+                </div>
+                <button class="si-modal-close" @onclick="() => _unapproveTarget = null" aria-label="إغلاق">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round"/>
+                    </svg>
+                </button>
+            </div>
+
+            <div class="si-modal-body">
+
+                <div class="si-cancel-summary">
+                    <div class="si-cs-item">
+                        <div class="si-cs-label">الإجمالي</div>
+                        <div class="si-cs-val">@Money(_unapproveTarget.GrandTotal) ج.م</div>
+                    </div>
+                    <div class="si-cs-sep" aria-hidden="true"></div>
+                    <div class="si-cs-item">
+                        <div class="si-cs-label">الحالة الحالية</div>
+                        <div class="si-cs-val">@StatusAr(_unapproveTarget.Status)</div>
+                    </div>
+                </div>
+
+                <div class="si-cancel-warn" role="alert">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+                        <path d="M12 9v4M12 17h.01" stroke-linecap="round"/>
+                    </svg>
+                    <div>
+                        <strong>ستعود الفاتورة إلى حالة «مسودة»</strong>
+                        <p>عندها يمكنك تعديلها بالطريقة المعتادة، وستحتاج إلى اعتمادها من جديد بعد التعديل. إلغاء الاعتماد غير متاح إذا كانت على الفاتورة أي مدفوعات.</p>
+                    </div>
+                </div>
+
+            </div>
+
+            <div class="si-modal-foot">
+                <button class="si-modal-cancel-btn" @onclick="() => _unapproveTarget = null">تراجع</button>
+                <button class="si-modal-confirm-btn" @onclick="DoUnapprove" disabled="@_busy">
+                    @if (_busy)
+                    {
+                        <span class="btn-spinner sm" aria-hidden="true"></span>
+                        <span>جاري إلغاء الاعتماد...</span>
+                    }
+                    else
+                    {
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path d="M9 14L4 9l5-5"/>
+                            <path d="M4 9h10.5a5.5 5.5 0 015.5 5.5v0a5.5 5.5 0 01-5.5 5.5H11" stroke-linecap="round"/>
+                        </svg>
+                        <span>إلغاء الاعتماد</span>
                     }
                 </button>
             </div>
@@ -971,6 +1076,10 @@
     .chip-s-paid { background: var(--fc-green-lt); color: var(--fc-green); border: 1px solid #b0e0c5; }
     .chip-s-cancelled { background: var(--fc-red-lt); color: var(--fc-red); border: 1px solid #ffc8cf; }
 
+    /* #109 — شارة «محوّلة» الذهبية، ونسختها المعتمة حين تُلغى فاتورة العميل */
+    .chip-converted { background: #fdf6d8; color: #8a6d1a; border: 1px solid #ecd27f; }
+    .chip-converted-off { background: #f0f3f8; color: #6b7d95; border: 1px solid #dde5f0; }
+
     .sdotc-draft { background: #9aaabb; }
     .sdotc-approved { background: var(--fc-blue); }
     .sdotc-partial { background: var(--fc-amber); }
@@ -1000,6 +1109,9 @@
     /* #107 — تحويل لفاتورة عميل (ذهبي — إجراء تحويل مش تعديل ولا حذف) */
     .act-convert { color: #b7791f; }
     .act-convert:hover { background: var(--fc-amber-lt); border-color: #f0d898; }
+    /* #109 — إلغاء الاعتماد (ذهبي — نفس عائلة إجراء التحويل) */
+    .act-unapprove { color: #b7791f; }
+    .act-unapprove:hover { background: var(--fc-amber-lt); border-color: #f0d898; }
     .act-view:hover { background: #eef3fa; border-color: #dde5f0; }
     .act-edit { color: var(--fc-blue); }
     .act-approve { color: var(--fc-green); }
@@ -1204,6 +1316,8 @@
     private string? _msg;
     private bool   _ok = true;
     private Item?  _cancelTarget;
+    /* #109 — هدف حوار تأكيد إلغاء الاعتماد */
+    private Item?  _unapproveTarget;
 
     private decimal OpenTotal => _items
         .Where(i => i.Status != "Cancelled" && i.Status != "Draft")
@@ -1373,6 +1487,25 @@
 
     private void AskCancel(Item i) { _cancelTarget = i; }
 
+    /* #109 — إلغاء الاعتماد: الزر لا يظهر إلا حين يقول الخادم إنه متاح
+       (CanUnapprove)، والنقطة نفسها تعيد فرض الشروط كلها */
+    private void AskUnapprove(Item i) { _unapproveTarget = i; }
+
+    private async Task DoUnapprove()
+    {
+        if (_unapproveTarget is null) return;
+        _busy = true;
+        try
+        {
+            var res = await Http.PostAsync($"api/supplier-invoices/{_unapproveTarget.SupplierInvoiceId}/unapprove", null);
+            _msg = Msg(await res.Content.ReadAsStringAsync(), res.IsSuccessStatusCode ? "تم إلغاء اعتماد الفاتورة بنجاح" : "تعذّر إلغاء اعتماد الفاتورة");
+            _ok = res.IsSuccessStatusCode;
+            if (res.IsSuccessStatusCode) { _unapproveTarget = null; await LoadAsync(); }
+        }
+        catch (Exception ex) { _ok = false; _msg = ex.Message; }
+        finally { _busy = false; }
+    }
+
     private async Task DoCancel()
     {
         if (_cancelTarget is null) return;
@@ -1417,6 +1550,14 @@
         public string  Status                { get; set; } = "";
         public string  PaymentStatus         { get; set; } = "";
         public string? Notes                 { get; set; }
+        /* #108 — أرقام الحاويات اليدوية */
+        public string? ContainersText        { get; set; }
+        /* #109 — إلغاء الاعتماد متاح لهذا الصف (يقرره الخادم) */
+        public bool    CanUnapprove          { get; set; }
+        /* #109 — ختم التحويل لفاتورة عميل */
+        public string? ConvertedInvoiceNumber   { get; set; }
+        public string? ConvertedDate            { get; set; }
+        public bool    ConvertedInvoiceCancelled { get; set; }
         public int     LineCount             { get; set; }
     }
 

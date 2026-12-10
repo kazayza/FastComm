@@ -402,6 +402,36 @@
                                           @onchange="e => _f.Notes = OptStr(e.Value)">@_f.Notes</textarea>
                             </div>
 
+                            @* #109 — أرقام الحاويات اليدوية لا تظهر إلا للفاتورة المحوّلة:
+                               إنشاء قادم من تحويل فاتورة مورد، أو تعديل فاتورة تحمل
+                               حاويات يدوية أصلًا. فاتورة العميل العادية حاوياتها من
+                               الحجز والعمليات — لا خانة يدوية لها (بأمر المالك).
+                               #108 — تُملأ تلقائيًا عند التحويل من فاتورة المورد. *@
+                            @if (_showContainersField)
+                            {
+                            <div class="tab-section-sub-head">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/>
+                                </svg>
+                                أرقام الحاويات (يدوي)
+                            </div>
+
+                            <div class="form-field">
+                                <textarea class="field-input field-textarea"
+                                          rows="3"
+                                          disabled="@Locked"
+                                          placeholder="MSKU-482910-3"
+                                          @onchange="e => _f.ContainersText = OptStr(e.Value)">@_f.ContainersText</textarea>
+                                <div class="field-hint">
+                                    <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                                        <circle cx="8" cy="8" r="6"/>
+                                        <path d="M8 5v3M8 11h.01" stroke-linecap="round"/>
+                                    </svg>
+                                    اختياري — كل رقم في سطر
+                                </div>
+                            </div>
+                            }
+
                         </div>
                     </ChildContent>
                 </MudTabPanel>
@@ -1631,6 +1661,10 @@
     private bool    _saving;
     /* ── #107 تحويل من فاتورة مورد ── */
     private bool    _convPending;   /* لسه ما اختارش العميل ⇒ البنود مستنية */
+    /* #109 — فاتورة المورد التي جرى استيرادها فعلًا (لختم التحويل بعد الحفظ) */
+    private long?   _convertedFromSupplierId;
+    /* #109 — إظهار حقل الحاويات اليدوية: إنشاء من تحويل، أو تعديل فاتورة تحملها */
+    private bool    _showContainersField;
     private bool    _triedSave;
     private string? _msg;
     private bool    _ok = true;
@@ -1706,6 +1740,8 @@
             _loading = false;
             /* #107 — جايين من زرار «تحويل لفاتورة عميل» في شاشة فواتير الموردين */
             _convPending = FromSupplierInvoice is not null;
+            /* #109 — حقل الحاويات اليدوية يظهر في وضع التحويل فقط */
+            _showContainersField = FromSupplierInvoice is not null;
 
             /* اختيار مسبق قادم من ملف العملية: العميل + استيراد بنود العملية */
             if (CustomerId is not null && OperationId is not null)
@@ -1733,12 +1769,18 @@
 
             _number = e.Invoice.InvoiceNumber;
             _status = e.Invoice.Status;
+            /* #109 — حقل الحاويات اليدوية يظهر عند التعديل فقط إن كانت
+               الفاتورة تحمل حاويات يدوية أصلًا (فاتورة محوّلة) */
+            _showContainersField = e.Invoice.ManualContainers is { Count: > 0 };
             _f = new Form
             {
                 CustomerId  = e.Invoice.CustomerId,
                 InvoiceDate = e.Invoice.InvoiceDate,
                 DueDate     = e.Invoice.DueDate,
                 Notes       = e.Invoice.Notes,
+                /* #108 — إعادة بناء نص الحاويات اليدوية من القائمة (سطر لكل رقم) */
+                ContainersText = e.Invoice.ManualContainers is { Count: > 0 }
+                    ? string.Join("\n", e.Invoice.ManualContainers) : null,
                 Items       = e.Items.Select(x => x.ToForm()).ToList()
             };
             _customerSearch = e.Invoice.CustomerName;
@@ -1872,7 +1914,9 @@
                 return;
             }
 
-            var lines = await res.Content.ReadFromJsonAsync<List<LineForm>>();
+            /* #108 — الاستجابة صارت كائنًا { Lines, ContainersText } */
+            var conv = await res.Content.ReadFromJsonAsync<ConvResult>();
+            var lines = conv?.Lines;
             if (lines is null || lines.Count == 0)
             {
                 Snackbar.Add("فاتورة المورد مافيهاش بنود تتحول", Severity.Warning);
@@ -1881,6 +1925,16 @@
             }
 
             _f.Items.AddRange(lines);
+
+            /* #109 — الاستيراد جرى فعلًا: تُختم فاتورة المورد بعد حفظ
+               فاتورة العميل الجديدة (انظر SaveAsync) */
+            _convertedFromSupplierId = id;
+
+            /* #108 — حاويات فاتورة المورد اليدوية تُملأ في الحقل فقط إن كان
+               فارغًا — نص كتبه المستخدم بنفسه لا يُستبدل أبدًا */
+            if (!string.IsNullOrWhiteSpace(conv!.ContainersText) &&
+                string.IsNullOrWhiteSpace(_f.ContainersText))
+                _f.ContainersText = conv.ContainersText;
             _convPending = false;
             _activeTab   = 1;   /* نوديه على تاب البنود على طول */
             Snackbar.Add($"اتحوّلت {lines.Count} بنود من فاتورة المورد — راجع الأسعار قبل الحفظ",
@@ -2125,10 +2179,14 @@
         {
             var payload = new
             {
-                customerId   = _f.CustomerId, 
-                invoiceDate  = _f.InvoiceDate, 
+                customerId   = _f.CustomerId,
+                invoiceDate  = _f.InvoiceDate,
                 dueDate      = _f.DueDate,
                 notes        = _f.Notes,
+                /* #109 — الحقل مخفي ⇒ نرسل null: عند التعديل معناها عند الخادم
+                   «اترك كتلة الحاويات المخزنة كما هي»، وعند الإنشاء لا كتلة.
+                   والحقل ظاهر ⇒ تُرسل قيمته دائمًا (فارغة صريحة = مسح). */
+                containersText = _showContainersField ? _f.ContainersText : null,
                 items = _f.Items.Select(l => new
                 {
                     operationId = l.OperationId, 
@@ -2150,12 +2208,35 @@
                 ? await Http.PostAsJsonAsync("api/invoices", payload)
                 : await Http.PutAsJsonAsync($"api/invoices/{_id}", payload);
 
-            _msg = await MsgOf(res); 
+            _msg = await MsgOf(res);
             _ok = res.IsSuccessStatusCode;
 
             if (res.IsSuccessStatusCode)
             {
                 Snackbar.Add(_msg, Severity.Success);
+
+                /* #109 — ختم «محوّلة» على فاتورة المورد: بعد إنشاء فاتورة
+                   عميل (لا تعديلها) وُلدت من استيراد فعلي. فشل الختم لا
+                   يُفشل الحفظ ولا يؤخره — تنبيه صغير غير حاجب فقط. */
+                if (_id is null && _convertedFromSupplierId is not null)
+                {
+                    try
+                    {
+                        var body = await res.Content.ReadAsStringAsync();
+                        using var doc = System.Text.Json.JsonDocument.Parse(body);
+                        var newId = doc.RootElement.GetProperty("id").GetInt64();
+                        var stampRes = await Http.PostAsJsonAsync(
+                            $"api/supplier-invoices/{_convertedFromSupplierId.Value}/mark-converted",
+                            new { invoiceId = newId, invoiceNumber = (string?)null });
+                        if (!stampRes.IsSuccessStatusCode)
+                            Snackbar.Add("تم حفظ الفاتورة، لكن تعذّر ختم فاتورة المورد بعلامة التحويل", Severity.Warning);
+                    }
+                    catch
+                    {
+                        Snackbar.Add("تم حفظ الفاتورة، لكن تعذّر ختم فاتورة المورد بعلامة التحويل", Severity.Warning);
+                    }
+                }
+
                 Nav.NavigateTo("/invoices");
             }
         }
@@ -2200,6 +2281,8 @@
         public string?        InvoiceDate { get; set; }
         public string?        DueDate     { get; set; }
         public string?        Notes       { get; set; }
+        /* #108 — أرقام الحاويات اليدوية */
+        public string?        ContainersText { get; set; }
         public List<LineForm> Items       { get; set; } = new();
     }
 
@@ -2359,6 +2442,13 @@
 
     public class OpRef { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; public string CustomerName { get; set; } = ""; public decimal RevenueNet { get; set; } public string? InvoiceNumber { get; set; } /* #104 */ public string? BookingReference { get; set; } public string? EndCustomerName { get; set; } public decimal BillableRevenue { get; set; } public bool IsPartiallyInvoiced { get; set; } }
 
+    /* #108 — غلاف استجابة تحويل فاتورة المورد (#107): البنود + الحاويات اليدوية */
+    public class ConvResult
+    {
+        public List<LineForm> Lines          { get; set; } = new();
+        public string?        ContainersText { get; set; }
+    }
+
     public class Detail
     {
         public long    InvoiceId     { get; set; }
@@ -2370,6 +2460,8 @@
         public string? DueDate       { get; set; }
         public string  Status        { get; set; } = "";
         public string? Notes         { get; set; }
+        /* #108 — أرقام الحاويات اليدوية (من الخادم كقائمة) */
+        public List<string>? ManualContainers { get; set; }
     }
 
     public class Envelope

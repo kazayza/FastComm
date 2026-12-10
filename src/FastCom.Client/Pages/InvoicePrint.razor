@@ -235,12 +235,16 @@ else
 
 
         @* #104 — أرقام حاويات كل عملية: سطر واحد ملتف أسفل بيانات الحجز
-           وقبل جدول البنود، ويُخفى كليًا عند إيقاف مفتاح «إظهار أرقام الحاويات» *@
+           وقبل جدول البنود، ويُخفى كليًا عند إيقاف مفتاح «إظهار أرقام الحاويات»
+           #108 — الحاويات اليدوية تُعرض داخل الكتلة نفسها وبنفس الشكل: سطر
+           «الحاويات:» عادي إن لم توجد حاويات عمليات (حالة الفاتورة المحوّلة)،
+           وسطر إضافي «حاويات (يدوي):» إن اجتمع النوعان في فاتورة واحدة *@
         @if (_showContainers && _e.Invoice.OperationInfos is not null)
         {
             var opsWithCont = _e.Invoice.OperationInfos
                 .Where(o => o.ContainerNumbers is not null && o.ContainerNumbers.Count > 0).ToList();
-            @if (opsWithCont.Count > 0)
+            var manualCont = _e.Invoice.ManualContainers ?? new List<string>();
+            @if (opsWithCont.Count > 0 || manualCont.Count > 0)
             {
                 <div class="inv-containers-block">
                     @foreach (var op in opsWithCont)
@@ -255,6 +259,20 @@ else
                                 <span class="inv-containers-ref">الحاويات:</span>
                             }
                             <span class="inv-containers-nums" dir="ltr">@string.Join(" ، ", op.ContainerNumbers)</span>
+                        </div>
+                    }
+                    @if (manualCont.Count > 0)
+                    {
+                        <div class="inv-containers-line">
+                            @if (opsWithCont.Count > 0)
+                            {
+                                <span class="inv-containers-ref">حاويات (يدوي):</span>
+                            }
+                            else
+                            {
+                                <span class="inv-containers-ref">الحاويات:</span>
+                            }
+                            <span class="inv-containers-nums" dir="ltr">@string.Join(" ، ", manualCont)</span>
                         </div>
                     }
                 </div>
@@ -1152,6 +1170,8 @@ else
         public string? BookingNumbers        { get; set; }
         /* #104 — تفاصيل عمليات الفاتورة للطباعة (الحاويات) */
         public List<OpPrintInfo> OperationInfos { get; set; } = new();
+        /* #108 — أرقام الحاويات اليدوية (تُعرض داخل كتلة حاويات #104 نفسها) */
+        public List<string>? ManualContainers { get; set; }
     }
 
     private static string StripExpenseCode(string? desc)

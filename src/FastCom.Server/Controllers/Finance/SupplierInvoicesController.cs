@@ -55,20 +55,33 @@ public class SupplierInvoicesController : ControllerBase
         string? SupplierRefNumber, int SupplierId, string SupplierName,
         string InvoiceDate, string? DueDate, decimal SubTotal, decimal TaxTotal,
         decimal GrandTotal, decimal PaidAmount, decimal Balance,
-        string Status, string PaymentStatus, string? Notes, int LineCount);
+        string Status, string PaymentStatus, string? Notes, int LineCount,
+        /* #108 — أرقام الحاويات اليدوية مفصولة من الملاحظات على الخادم */
+        string? ContainersText = null,
+        /* #109 — إلغاء الاعتماد متاح لهذا الصف (يحسبه الخادم: أدمن + معتمدة + بلا أي دفعات) */
+        bool CanUnapprove = false,
+        /* #109 — ختم التحويل لفاتورة عميل مفصولًا من الملاحظات */
+        string? ConvertedInvoiceNumber = null, string? ConvertedDate = null,
+        bool ConvertedInvoiceCancelled = false);
 
     public record DetailDto(long SupplierInvoiceId, string SupplierInvoiceNumber,
         string? SupplierRefNumber, int SupplierId, string SupplierName, int BranchId,
         string InvoiceDate, string? DueDate, string CurrencyCode,
         decimal SubTotal, decimal TaxTotal, decimal GrandTotal, decimal PaidAmount,
-        string Status, string PaymentStatus, string? Notes, List<LineDto> Lines);
+        string Status, string PaymentStatus, string? Notes, List<LineDto> Lines,
+        /* #108 — أرقام الحاويات اليدوية مفصولة من الملاحظات على الخادم */
+        string? ContainersText = null,
+        /* #109 — ختم التحويل لفاتورة عميل مفصولًا من الملاحظات */
+        string? ConvertedInvoiceNumber = null, string? ConvertedDate = null);
 
     public record LineReq(long? TripId, long? OperationId, int? ExpenseTypeId,
         string? Description, decimal Quantity, decimal UnitPrice, decimal TaxRate,
         long? BookingContainerLineId = null);
 
     public record UpsertReq(int SupplierId, int BranchId, string? InvoiceDate,
-        string? DueDate, string? SupplierRefNumber, string? Notes, List<LineReq>? Lines);
+        string? DueDate, string? SupplierRefNumber, string? Notes, List<LineReq>? Lines,
+        /* #108 — أرقام الحاويات اليدوية (اختياري) — تُدمج في الملاحظات عند الحفظ */
+        string? ContainersText = null);
 
     /* ═══════════════ LIST ═══════════════ */
 
@@ -117,14 +130,52 @@ public class SupplierInvoicesController : ControllerBase
                     .ToListAsync(ct))
                 .ToDictionary(x => x.Id, x => x.N);
 
-        return Ok(rows.Select(r => new ItemDto(
-            r.SupplierInvoiceId, r.SupplierInvoiceNumber, r.SupplierRefNumber,
-            r.SupplierId, r.SupplierName,
-            Iso(r.InvoiceDate), Iso(r.DueDate),
-            r.SubTotal, r.TaxTotal, r.GrandTotal, r.PaidAmount,
-            r.GrandTotal - r.PaidAmount,
-            r.Status, r.PaymentStatus, r.Notes,
-            counts.TryGetValue(r.SupplierInvoiceId, out var n) ? n : 0)).ToList());
+        /* #109 — إلغاء الاعتماد: الصفوف المرشحة (معتمدة وبلا مدفوع) تُفحص
+           تخصيصاتها باستعلام واحد — وجود أي تخصيص يمنع الإلغاء */
+        var isAdmin = User.IsInRole("ADMIN");
+        var candIds = rows.Where(r => r.Status == "Approved" && r.PaidAmount <= 0)
+                          .Select(r => r.SupplierInvoiceId).ToList();
+        var allocIds = candIds.Count == 0
+            ? new HashSet<long>()
+            : (await _db.SupplierInvoiceAllocations.AsNoTracking()
+                    .Where(a => candIds.Contains(a.SupplierInvoiceId))
+                    .Select(a => a.SupplierInvoiceId).Distinct().ToListAsync(ct))
+                .ToHashSet();
+
+        /* #109 — أختام التحويل تُستخرج من الملاحظات، وحالة فاتورة العميل
+           المستهدفة (ملغاة؟) تُحسم باستعلام واحد على أرقامها */
+        var stamps = rows.ToDictionary(r => r.SupplierInvoiceId,
+                                       r => ContainerNotes.ExtractAll(r.Notes).Stamp);
+        var convNumbers = stamps.Values.Where(s => s is not null)
+            .Select(s => s!.InvoiceNumber).Distinct().ToList();
+        var convCancelled = convNumbers.Count == 0
+            ? new Dictionary<string, bool>()
+            : (await _db.Invoices.AsNoTracking()
+                    .Where(i => convNumbers.Contains(i.InvoiceNumber))
+                    .Select(i => new { i.InvoiceNumber, i.Status, i.IsDeleted })
+                    .ToListAsync(ct))
+                .ToDictionary(x => x.InvoiceNumber,
+                              x => x.Status == "Cancelled" || x.IsDeleted);
+
+        /* #108+#109 — فصل الحاويات اليدوية وختم التحويل من الملاحظات قبل الإرسال للعميل */
+        return Ok(rows.Select(r =>
+        {
+            var parts = ContainerNotes.ExtractAll(r.Notes);
+            var stamp = stamps[r.SupplierInvoiceId];
+            return new ItemDto(
+                r.SupplierInvoiceId, r.SupplierInvoiceNumber, r.SupplierRefNumber,
+                r.SupplierId, r.SupplierName,
+                Iso(r.InvoiceDate), Iso(r.DueDate),
+                r.SubTotal, r.TaxTotal, r.GrandTotal, r.PaidAmount,
+                r.GrandTotal - r.PaidAmount,
+                r.Status, r.PaymentStatus, parts.CleanNotes,
+                counts.TryGetValue(r.SupplierInvoiceId, out var n) ? n : 0,
+                parts.ContainersText,
+                isAdmin && r.Status == "Approved" && r.PaidAmount <= 0
+                    && !allocIds.Contains(r.SupplierInvoiceId),
+                stamp?.InvoiceNumber, stamp?.Date,
+                stamp is not null && convCancelled.TryGetValue(stamp.InvoiceNumber, out var cc) && cc);
+        }).ToList());
     }
 
     /* ═══════════════ DETAIL ═══════════════ */
@@ -150,12 +201,16 @@ public class SupplierInvoicesController : ControllerBase
                 i.BookingContainerLineId))
             .ToListAsync(ct);
 
+        /* #108+#109 — فصل الحاويات اليدوية وختم التحويل من الملاحظات قبل الإرسال للعميل */
+        var parts = ContainerNotes.ExtractAll(inv.Notes);
+
         return Ok(new DetailDto(
             inv.SupplierInvoiceId, inv.SupplierInvoiceNumber, inv.SupplierRefNumber,
             inv.SupplierId, sup, inv.BranchId,
             Iso(inv.InvoiceDate), Iso(inv.DueDate), inv.CurrencyCode,
             inv.SubTotal, inv.TaxTotal, inv.GrandTotal, inv.PaidAmount,
-            inv.Status, inv.PaymentStatus, inv.Notes, lines));
+            inv.Status, inv.PaymentStatus, parts.CleanNotes, lines, parts.ContainersText,
+            parts.Stamp?.InvoiceNumber, parts.Stamp?.Date));
     }
 
     /* ═══════════════ #107 — تحويل لفاتورة عميل ═══════════════ */
@@ -197,7 +252,14 @@ public class SupplierInvoicesController : ControllerBase
         if (lines.Count == 0)
             return BadRequest(new { message = "الفاتورة مافيهاش بنود تتحول" });
 
-        return Ok(lines);
+        /* #108 — الاستجابة كائن { Lines, ContainersText }: أرقام الحاويات اليدوية
+           المسجلة على فاتورة المورد تتنقل مع التحويل عشان تظهر في فاتورة العميل.
+           المستهلك الوحيد هو استيراد `InvoiceForm` — حُدّث في نفس الحزمة. */
+        return Ok(new
+        {
+            Lines = lines,
+            ContainersText = ContainerNotes.Extract(inv.Notes).ContainersText
+        });
     }
 
     /// <summary>‏#107 — أسماء الحقول مطابقة لـ`LineForm` في `InvoiceForm.razor`.</summary>
@@ -207,8 +269,10 @@ public class SupplierInvoicesController : ControllerBase
 
     /* ═══════════════ ضمان الحاويات — #35 ═══════════════ */
 
-    public record GuarBooking(long BookingId, string BookingNumber, string CustomerName,
-        int LineCount, decimal TotalGuarantee);
+    /* #110 — BookingReference: مرجع الحجز الذي كتبه المستخدم، مُحَلّ خادميًا
+       بسقوطه إلى BookingNumber عند فراغه (نفس اتفاقية طباعة #104). */
+    public record GuarBooking(long BookingId, string BookingNumber, string BookingReference,
+        string CustomerName, int LineCount, decimal TotalGuarantee);
 
     public record GuarLine(long BookingContainerLineId, string ContainerTypeName,
         int Quantity, decimal GuaranteePerContainer, decimal LineTotal);
@@ -218,6 +282,10 @@ public class SupplierInvoicesController : ControllerBase
             .Where(i => i.BookingContainerLineId != null && !i.SupplierInvoice.IsDeleted
                         && i.SupplierInvoice.Status != "Cancelled")
             .Select(i => i.BookingContainerLineId!.Value);
+
+    /* #110 — مرجع الحجز المعروض: ما كتبه المستخدم، وإلا رقم النظام (اتفاقية #104) */
+    private static string RefOf(string? reference, string number) =>
+        string.IsNullOrWhiteSpace(reference) ? number : reference.Trim();
 
     /// <summary>حجوزات مورد الضمان = هذا المورد وفيها سطور ضمان لسه ما اتفوترتش.</summary>
     [HttpGet("guarantee-bookings")]
@@ -237,6 +305,7 @@ public class SupplierInvoicesController : ControllerBase
             {
                 b.BookingId,
                 b.BookingNumber,
+                b.BookingReference,
                 CustomerName = b.Customer.NameAr,
                 Lines = b.BookingContainerLines
                     .Where(l => l.Status != "Cancelled" && l.GuaranteePerContainer != null &&
@@ -246,7 +315,8 @@ public class SupplierInvoicesController : ControllerBase
             })
             .ToListAsync(ct);
 
-        return Ok(rows.Select(b => new GuarBooking(b.BookingId, b.BookingNumber, b.CustomerName,
+        return Ok(rows.Select(b => new GuarBooking(b.BookingId, b.BookingNumber,
+            RefOf(b.BookingReference, b.BookingNumber), b.CustomerName,
             b.Lines.Count, b.Lines.Sum(l => l.GuaranteePerContainer!.Value * l.RequestedQty))).ToList());
     }
 
@@ -300,7 +370,8 @@ public class SupplierInvoicesController : ControllerBase
             PaidAmount            = 0m,
             Status                = "Draft",
             PaymentStatus         = "Unpaid",
-            Notes                 = B(req.Notes),
+            /* #108 — دمج الحاويات اليدوية في الملاحظات (الطول مُتحقق منه في ValidateAsync) */
+            Notes                 = ContainerNotes.Compose(B(req.Notes), req.ContainersText),
             IsDeleted             = false,
             CreatedAt             = DateTime.UtcNow,
             CreatedBy             = UserId()
@@ -459,10 +530,18 @@ public class SupplierInvoicesController : ControllerBase
             return BadRequest(new { message = "لا يمكن تعديل فاتورة مورد غير مسودة — التعديل للمسودات فقط" });
             }
 
-        var err = await ValidateAsync(req, ct);
+        var err = await ValidateAsync(req, ct, id);
         if (err is not null) return BadRequest(new { message = err });
 
         var (sub, tax, lines) = Build(req.Lines!);
+
+        /* #109 — ختم التحويل المسجل على الفاتورة يُحفَظ كما هو عند التعديل:
+           الدمج يعيد بناء الملاحظات من (نظيفة + حاويات) فبدون إعادة الختم
+           كان التعديل سيمحوه. الطول يُعاد فحصه بعد إعادته. */
+        var keptStamp = ContainerNotes.ExtractAll(inv.Notes).Stamp;
+        var composedNotes = ContainerNotes.Compose(B(req.Notes), req.ContainersText, keptStamp);
+        if (composedNotes is { Length: > ContainerNotes.MaxLength })
+            return BadRequest(new { message = "النص الكلي للملاحظات والحاويات تجاوز الحد المسموح — اختصر الملاحظات" });
 
         inv.SupplierRefNumber = B(req.SupplierRefNumber);
         inv.SupplierId        = req.SupplierId;
@@ -472,7 +551,8 @@ public class SupplierInvoicesController : ControllerBase
         inv.SubTotal          = sub;
         inv.TaxTotal          = tax;
         inv.GrandTotal        = sub + tax;
-        inv.Notes             = B(req.Notes);
+        /* #108+#109 — دمج الحاويات اليدوية (وختم التحويل المحفوظ) في الملاحظات */
+        inv.Notes             = composedNotes;
         inv.UpdatedAt         = DateTime.UtcNow;
         inv.UpdatedBy         = UserId();
 
@@ -529,6 +609,98 @@ public class SupplierInvoicesController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
         return Ok(new { message = "✅ تم اعتماد الفاتورة" });
+    }
+
+    /* ═══════════════ #109 — إلغاء الاعتماد (أدمن فقط، وبلا أي دفعات) ═══════════════ */
+
+    /// <summary>
+    /// ‏#109 — إلغاء اعتماد فاتورة مورد: يرجعها «مسودة» ليتمكن الأدمن من
+    /// تعديلها ثم إعادة اعتمادها.
+    /// 🔴 الشروط تُفرَض هنا كلها مهما أظهرت القائمة الزر أو أخفته:
+    /// ‏(1) المستدعي مدير نظام — بنفس آلية النظام القائمة
+    /// ‏<c>User.IsInRole("ADMIN")</c> (سابقة `PermissionAuthorization` ومتحكمات
+    /// العهد والمصروفات — لا صلاحية جديدة ولا زرع في القاعدة)،
+    /// ‏(2) الفاتورة معتمدة، (3) لا مدفوعات إطلاقًا: <c>PaidAmount == 0</c>
+    /// ولا أي صف تخصيصات — بأمر المالك: عليها مدفوعات ⇒ لا إلغاء ولا تعديل.
+    /// </summary>
+    [HttpPost("{id:long}/unapprove")]
+    [Authorize(Policy = "PERM:SUPPLIER.EDIT")]
+    public async Task<IActionResult> Unapprove(long id, CancellationToken ct)
+    {
+        if (!User.IsInRole("ADMIN"))
+            return BadRequest(new { message = "إلغاء الاعتماد متاح لمدير النظام فقط" });
+
+        var inv = await _db.SupplierInvoices
+            .FirstOrDefaultAsync(x => x.SupplierInvoiceId == id && !x.IsDeleted, ct);
+        if (inv is null) return NotFound(new { message = "الفاتورة غير موجودة" });
+
+        if (inv.Status != "Approved")
+            return BadRequest(new { message = "الفاتورة ليست معتمدة — لا يمكن إلغاء اعتمادها" });
+
+        if (inv.PaidAmount > 0 ||
+            await _db.SupplierInvoiceAllocations.AnyAsync(a => a.SupplierInvoiceId == id, ct))
+            return BadRequest(new { message = "لا يمكن إلغاء اعتماد فاتورة عليها مدفوعات" });
+
+        inv.Status      = "Draft";
+        inv.ApprovedAt  = null;
+        inv.ApprovedBy  = null;
+        inv.UpdatedAt   = DateTime.UtcNow;
+        inv.UpdatedBy   = UserId();
+
+        await _db.SaveChangesAsync(ct);
+
+        await _audit.LogAsync(FastCom.Server.Services.AuditActions.Reopen, "SupplierInvoice",
+            id.ToString(), description: "إلغاء اعتماد فاتورة مورد", ct: ct);
+
+        return Ok(new { message = "✅ تم إلغاء اعتماد الفاتورة — رجعت مسودة" });
+    }
+
+    /* ═══════════════ #109 — ختم التحويل لفاتورة عميل ═══════════════ */
+
+    public record MarkConvertedReq(long InvoiceId, string? InvoiceNumber);
+
+    /// <summary>
+    /// ‏#109 — ختم «محوّلة» على فاتورة المورد بعد حفظ فاتورة العميل التي
+    /// وُلدت من تحويلها فعلًا. الختم كتلة ثانية في الملاحظات (بعد كتلة
+    /// الحاويات) بنفس آلية #108 — بلا أي تغيير في قاعدة البيانات.
+    /// أحدث تحويل يكسب، والختم بنفس رقم فاتورة العميل عملية بلا أثر (idempotent).
+    /// </summary>
+    [HttpPost("{id:long}/mark-converted")]
+    [Authorize(Policy = "PERM:INVOICE.CREATE")]
+    public async Task<IActionResult> MarkConverted(long id, [FromBody] MarkConvertedReq req,
+        CancellationToken ct)
+    {
+        var inv = await _db.SupplierInvoices
+            .FirstOrDefaultAsync(x => x.SupplierInvoiceId == id && !x.IsDeleted, ct);
+        if (inv is null) return NotFound(new { message = "فاتورة المورد غير موجودة" });
+
+        /* رقم فاتورة العميل يُؤخذ من سجلها نفسه — ما يُرسله العميل لا يُوثق به */
+        var custInv = await _db.Invoices.AsNoTracking()
+            .FirstOrDefaultAsync(i => i.InvoiceId == req.InvoiceId && !i.IsDeleted, ct);
+        if (custInv is null) return BadRequest(new { message = "فاتورة العميل غير موجودة" });
+
+        var parts = ContainerNotes.ExtractAll(inv.Notes);
+        if (parts.Stamp is not null && parts.Stamp.InvoiceNumber == custInv.InvoiceNumber)
+            return Ok(new { message = "الختم مسجل أصلًا" });
+
+        var stamp = new ContainerNotes.ConversionStamp(
+            custInv.InvoiceNumber,
+            DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd",
+                CultureInfo.InvariantCulture));
+        var composed = ContainerNotes.Compose(parts.CleanNotes, parts.ContainersText, stamp);
+        if (composed is { Length: > ContainerNotes.MaxLength })
+            return BadRequest(new { message = "النص الكلي للملاحظات والحاويات تجاوز الحد المسموح — اختصر الملاحظات" });
+
+        inv.Notes     = composed;
+        inv.UpdatedAt = DateTime.UtcNow;
+        inv.UpdatedBy = UserId();
+        await _db.SaveChangesAsync(ct);
+
+        await _audit.LogAsync(FastCom.Server.Services.AuditActions.Update, "SupplierInvoice",
+            id.ToString(),
+            description: $"ختم تحويل فاتورة مورد إلى فاتورة عميل {custInv.InvoiceNumber}", ct: ct);
+
+        return Ok(new { message = $"✅ تم ختم التحويل إلى فاتورة العميل {custInv.InvoiceNumber}" });
     }
 
     /* ═══════════════ CANCEL ═══════════════ */
@@ -621,7 +793,9 @@ public class SupplierInvoicesController : ControllerBase
         return (sub, tax, list);
     }
 
-    private async Task<string?> ValidateAsync(UpsertReq r, CancellationToken ct)
+    /* #110 — excludeId: عند التعديل تُستثنى الفاتورة الجاري تعديلها من فحص
+       ازدواج سطور الضمان حتى تبقى سطورها الخاصة قابلة للحفظ. */
+    private async Task<string?> ValidateAsync(UpsertReq r, CancellationToken ct, long? excludeId = null)
     {
         if (r.SupplierId <= 0) return "لازم تختار المورد";
         if (r.BranchId <= 0)   return "لازم تختار الفرع";
@@ -641,10 +815,40 @@ public class SupplierInvoicesController : ControllerBase
             if (l.TaxRate > 100)  return "نسبة الضريبة ماينفعش تعدى 100%";
         }
 
+        /* #110 — منع ازدواج فوترة سطر الضمان عند الحفظ نفسه، لا عند الاختيار فقط:
+           أي سطر ضمان ظهر على فاتورة مورد أخرى غير محذوفة وغير ملغاة يُرفض —
+           بنفس تعريف BilledGuarLines (المسودات محسوبة مفوترة). يعمل خادميًا
+           مهما أرسل العميل، ويستثني الفاتورة الجاري تعديلها (excludeId). */
+        var guarIds = r.Lines.Where(l => l.BookingContainerLineId is not null)
+                             .Select(l => l.BookingContainerLineId!.Value)
+                             .Distinct().ToList();
+        if (guarIds.Count > 0)
+        {
+            var conflict = await _db.SupplierInvoiceItems.AsNoTracking()
+                .Where(i => i.BookingContainerLineId != null
+                            && guarIds.Contains(i.BookingContainerLineId.Value)
+                            && !i.SupplierInvoice.IsDeleted
+                            && i.SupplierInvoice.Status != "Cancelled"
+                            && (excludeId == null || i.SupplierInvoiceId != excludeId.Value))
+                .Select(i => new
+                {
+                    Ref = i.BookingContainerLine!.Booking.BookingReference,
+                    Num = i.BookingContainerLine!.Booking.BookingNumber
+                })
+                .FirstOrDefaultAsync(ct);
+            if (conflict is not null)
+                return $"سطر ضمان مستخدم من قبل في فاتورة مورد أخرى: حجز {RefOf(conflict.Ref, conflict.Num)}";
+        }
+
         var d = ParseDate(r.DueDate);
         var i = ParseDate(r.InvoiceDate);
         if (d is not null && i is not null && d < i)
             return "تاريخ الاستحقاق قبل تاريخ الفاتورة";
+
+        /* #108 — حد عمود الملاحظات (1000) بعد دمج كتلة الحاويات اليدوية */
+        var composed = ContainerNotes.Compose(B(r.Notes), r.ContainersText);
+        if (composed is { Length: > ContainerNotes.MaxLength })
+            return "النص الكلي للملاحظات والحاويات تجاوز الحد المسموح — اختصر الملاحظات";
 
         return null;
     }
