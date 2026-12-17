@@ -189,6 +189,235 @@ public class DriverFreightRulesController : ControllerBase
         return Ok(new { message = "اتحذفت قاعدة النولون" });
     }
 
+    // ═══════════════ زيادة بنسبة ═══════════════
+
+    /* نموذج المالك: عند اعتماد الزيادة تُقفل كل قاعدة سارية في تاريخ الزيادة
+       (ValidTo = تاريخ الزيادة − يوم) وتُفتح نظيرتها بنفس الأبعاد والأولوية
+       سارية من تاريخ الزيادة نفسه بالمبلغ المعدّل — جيل قديم مقفل وجيل جديد
+       سارٍ، بلا تداخل وبلا فجوة. لا رأس قائمة هنا فالعملية جماعية على
+       القواعد، وكلها في معاملة واحدة. الرحلات القائمة لا تتأثر أبدًا
+       (Trip.FreightAmount لقطة محفوظة على الرحلة) — المعاينة تنبّه فقط
+       بالرحلات المخططة بعد تاريخ الزيادة لأنها ستحتفظ بنولونها القديم.
+       المعاينة والتطبيق يمران بنفس الحساب فتتطابق الأرقام، وأي مبلغ عدّله
+       المستخدم في المعاينة يصل كتجاوز (Override) ويكسب. */
+
+    public record IncreaseRequest(decimal Percent, string EffectiveDate,
+        List<IncreaseOverride>? Overrides);
+
+    public record IncreaseOverride(int RuleId, decimal NewAmount);
+
+    public record IncreaseRow(int RuleId, string Route, decimal OldAmount, decimal NewAmount);
+
+    private sealed class IncreasePlan
+    {
+        public required DateOnly Effective;
+        public required List<DriverFreightRule> Rules;
+        public required Dictionary<int, decimal> Amounts;
+        public int ScheduledCount;
+    }
+
+    /* التقريب لأقرب عشرة لأعلى — الرقم المستدير أصلًا يبقى كما هو */
+    private static decimal RoundUp10(decimal v) => Math.Ceiling(v / 10m) * 10m;
+
+    private async Task<(string? Error, IncreasePlan? Plan)> BuildIncreaseAsync(
+        IncreaseRequest? req, CancellationToken ct)
+    {
+        if (req is null) return ("البيانات غير كاملة", null);
+        if (req.Percent == 0) return ("نسبة الزيادة لا يمكن أن تكون صفرًا", null);
+        if (req.Percent <= -100) return ("النسبة يجب أن تكون أكبر من ‎-100%‎", null);
+        if (req.Percent > 1000) return ("النسبة أكبر من الحد المسموح (1000%) — راجع الرقم", null);
+        if (!DateOnly.TryParse(req.EffectiveDate, out var eff))
+            return ("تاريخ الزيادة غير صالح", null);
+        if (eff < DateOnly.FromDateTime(DateTime.UtcNow))
+            return ("تاريخ الزيادة لا يمكن أن يكون في الماضي — اختر اليوم أو تاريخًا قادمًا", null);
+
+        var all = await _db.DriverFreightRules.Where(r => !r.IsDeleted).ToListAsync(ct);
+        /* تُزاد القواعد السارية في تاريخ الزيادة فقط — المنتهية والموقوفة
+           تبقى تاريخًا، والمجدولة بعد التاريخ لا تُمس ولا تُزاد مرتين */
+        var rules = all.Where(r => r.IsActive && r.ValidFrom <= eff &&
+                                   (r.ValidTo == null || r.ValidTo >= eff)).ToList();
+        if (rules.Count == 0)
+            return ("لا توجد قواعد نولون سارية في تاريخ الزيادة — لم يُغيَّر شيء", null);
+
+        var factor = 1m + req.Percent / 100m;
+        var overrides = (req.Overrides ?? new()).GroupBy(o => o.RuleId)
+            .ToDictionary(g => g.Key, g => g.Last());
+        var amounts = new Dictionary<int, decimal>();
+        foreach (var r in rules)
+        {
+            var amount = RoundUp10(r.Amount * factor);
+            if (overrides.TryGetValue(r.DriverFreightRuleId, out var ov))
+            {
+                if (ov.NewAmount <= 0)
+                    return ("يوجد مبلغ نولون غير صالح في المعاينة — يجب أن يكون أكبر من صفر", null);
+                amount = ov.NewAmount;
+            }
+            amounts[r.DriverFreightRuleId] = amount;
+        }
+
+        return (null, new IncreasePlan
+        {
+            Effective = eff, Rules = rules, Amounts = amounts,
+            ScheduledCount = all.Count(r => r.IsActive && r.ValidFrom > eff)
+        });
+    }
+
+    private static bool SameDims(DriverFreightRule a, DriverFreightRule b) =>
+        a.PortId == b.PortId && a.DestinationId == b.DestinationId &&
+        a.TripTypeId == b.TripTypeId && a.TahteeqPortId == b.TahteeqPortId &&
+        a.ContainerTypeId == b.ContainerTypeId;
+
+    /* رحلات مخططة بتاريخ الزيادة أو بعده ولم تُنجز — ستحتفظ بنولونها
+       القديم المحفوظ عليها، والتنبيه للعلم فقط ولا يغيّر شيئًا */
+    private async Task<(int Count, List<string> Numbers)> PlannedTripsAsync(
+        DateOnly eff, CancellationToken ct)
+    {
+        var from = eff.ToDateTime(TimeOnly.MinValue);
+        var q = _db.Trips.AsNoTracking().Where(t => !t.IsDeleted &&
+            (t.Status == "Planned" || t.Status == "Assigned" || t.Status == "Started") &&
+            t.PlannedStartAt != null && t.PlannedStartAt >= from);
+        var count = await q.CountAsync(ct);
+        var numbers = count == 0 ? new List<string>() : await q
+            .OrderBy(t => t.PlannedStartAt).ThenBy(t => t.TripId)
+            .Select(t => t.TripNumber).Take(20).ToListAsync(ct);
+        return (count, numbers);
+    }
+
+    /// <summary>معاينة الزيادة — حساب فقط، لا يكتب شيئًا.</summary>
+    [HttpPost("increase-preview")]
+    [Authorize(Policy = "PERM:MASTERDATA.MANAGE")]
+    public async Task<IActionResult> IncreasePreview([FromBody] IncreaseRequest req, CancellationToken ct)
+    {
+        var (err, plan) = await BuildIncreaseAsync(req, ct);
+        if (err is not null || plan is null) return BadRequest(new { message = err });
+
+        var portIds = plan.Rules.Where(r => r.PortId != null).Select(r => r.PortId!.Value)
+            .Concat(plan.Rules.Where(r => r.TahteeqPortId != null).Select(r => r.TahteeqPortId!.Value))
+            .Distinct().ToList();
+        var destIds = plan.Rules.Where(r => r.DestinationId != null)
+            .Select(r => r.DestinationId!.Value).Distinct().ToList();
+        var ttIds = plan.Rules.Where(r => r.TripTypeId != null)
+            .Select(r => r.TripTypeId!.Value).Distinct().ToList();
+        var ctIds = plan.Rules.Where(r => r.ContainerTypeId != null)
+            .Select(r => r.ContainerTypeId!.Value).Distinct().ToList();
+
+        var ports = (await _db.Ports.AsNoTracking().Where(p => portIds.Contains(p.PortId))
+            .Select(p => new { p.PortId, p.NameAr }).ToListAsync(ct))
+            .ToDictionary(x => x.PortId, x => x.NameAr);
+        var dests = (await _db.Destinations.AsNoTracking().Where(d => destIds.Contains(d.DestinationId))
+            .Select(d => new { d.DestinationId, d.NameAr }).ToListAsync(ct))
+            .ToDictionary(x => x.DestinationId, x => x.NameAr);
+        var ttypes = (await _db.TripTypes.AsNoTracking().Where(t => ttIds.Contains(t.TripTypeId))
+            .Select(t => new { t.TripTypeId, t.NameAr }).ToListAsync(ct))
+            .ToDictionary(x => x.TripTypeId, x => x.NameAr);
+        var ctypes = (await _db.ContainerTypes.AsNoTracking().Where(c => ctIds.Contains(c.ContainerTypeId))
+            .Select(c => new { c.ContainerTypeId, c.NameAr }).ToListAsync(ct))
+            .ToDictionary(x => x.ContainerTypeId, x => x.NameAr);
+
+        string RouteOf(DriverFreightRule r)
+        {
+            var from = r.PortId is not null && ports.TryGetValue(r.PortId.Value, out var pn) ? pn : "أي ميناء";
+            var to   = r.DestinationId is not null && dests.TryGetValue(r.DestinationId.Value, out var dn) ? dn : "أي وجهة";
+            var s = $"{from} ← {to}";
+            if (r.TripTypeId is not null && ttypes.TryGetValue(r.TripTypeId.Value, out var tt)) s += $" · {tt}";
+            if (r.TahteeqPortId is not null && ports.TryGetValue(r.TahteeqPortId.Value, out var th)) s += $" → تعتيق {th}";
+            if (r.ContainerTypeId is not null && ctypes.TryGetValue(r.ContainerTypeId.Value, out var cn)) s += $" · {cn}";
+            return s;
+        }
+
+        var rows = plan.Rules
+            .OrderBy(r => r.Priority).ThenByDescending(r => r.ValidFrom)
+            .Select(r => new IncreaseRow(r.DriverFreightRuleId, RouteOf(r),
+                r.Amount, plan.Amounts[r.DriverFreightRuleId]))
+            .ToList();
+
+        var (tripCount, tripNumbers) = await PlannedTripsAsync(plan.Effective, ct);
+
+        return Ok(new
+        {
+            effectiveDate      = plan.Effective.ToString("yyyy-MM-dd"),
+            closingDate        = plan.Effective.AddDays(-1).ToString("yyyy-MM-dd"),
+            ruleCount          = rows.Count,
+            scheduledCount     = plan.ScheduledCount,
+            plannedTripsCount  = tripCount,
+            plannedTripNumbers = tripNumbers,
+            rows
+        });
+    }
+
+    /// <summary>
+    /// اعتماد الزيادة — إقفال كل قاعدة سارية وفتح نظيرتها بالمبلغ الجديد،
+    /// الكل في معاملة واحدة: إما يتم كله أو لا يتم شيء.
+    /// </summary>
+    [HttpPost("increase-apply")]
+    [Authorize(Policy = "PERM:MASTERDATA.MANAGE")]
+    public async Task<IActionResult> IncreaseApply([FromBody] IncreaseRequest req, CancellationToken ct)
+    {
+        var (err, plan) = await BuildIncreaseAsync(req, ct);
+        if (err is not null || plan is null) return BadRequest(new { message = err });
+
+        var eff = plan.Effective;
+        var uid = CurrentUserId();
+
+        /* قواعد مجدولة بعد تاريخ الزيادة بنفس الأبعاد: النظيرة الجديدة تنتهي
+           عشية بدايتها حتى لا يتداخل جيلان مفعّلان لنفس المسار */
+        var scheduled = await _db.DriverFreightRules.AsNoTracking()
+            .Where(r => !r.IsDeleted && r.IsActive && r.ValidFrom > eff)
+            .ToListAsync(ct);
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            foreach (var r in plan.Rules)
+            {
+                var nextFrom = scheduled.Where(o => SameDims(o, r))
+                    .Select(o => (DateOnly?)o.ValidFrom).Min();
+                DateOnly? twinTo = r.ValidTo;
+                if (nextFrom is not null)
+                {
+                    var cap = nextFrom.Value.AddDays(-1);
+                    twinTo = twinTo is null || cap < twinTo ? cap : twinTo;
+                }
+
+                _db.DriverFreightRules.Add(new DriverFreightRule
+                {
+                    PortId          = r.PortId,
+                    DestinationId   = r.DestinationId,
+                    TripTypeId      = r.TripTypeId,
+                    TahteeqPortId   = r.TahteeqPortId,
+                    ContainerTypeId = r.ContainerTypeId,
+                    Amount          = plan.Amounts[r.DriverFreightRuleId],
+                    ValidFrom       = eff,
+                    ValidTo         = twinTo,
+                    Priority        = r.Priority,
+                    IsActive        = true,
+                    Notes           = r.Notes,
+                    CreatedBy       = uid
+                });
+
+                /* إقفال القديمة عشية الزيادة — تبقى للقراءة والتاريخ */
+                r.ValidTo   = eff.AddDays(-1);
+                r.UpdatedAt = DateTime.UtcNow;
+                r.UpdatedBy = uid;
+            }
+
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            return Ok(new
+            {
+                message = $"✅ طُبّقت الزيادة على {plan.Rules.Count} قاعدة نولون: " +
+                          $"أُقفل الجيل القديم في {eff.AddDays(-1):yyyy-MM-dd}، " +
+                          $"والجيل الجديد سارٍ من {eff:yyyy-MM-dd}"
+            });
+        }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync(ct);
+            return BadRequest(new { message = "تعذّر حفظ الزيادة — لم يُغيَّر شيء، حاول مرة أخرى" });
+        }
+    }
+
     // ═══════════════ validation ═══════════════
 
     private async Task<string?> ValidateAsync(Upsert? r, CancellationToken ct, int? currentId = null)

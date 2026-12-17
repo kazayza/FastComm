@@ -71,10 +71,30 @@ public class TreasuryController : ControllerBase
     // ── كشف حساب العميل ──
 
     public record StmtLine(DateTime Date, string Kind, string Ref, string? Description,
-        decimal Debit, decimal Credit, decimal Balance);
+        decimal Debit, decimal Credit, decimal Balance,
+        string? SubRef = null, string? Plate = null, string? Driver = null);
+
+    /* قسم نولون سيارات المورد — مورد النقل فقط (له سيارات).
+       الاتجاه باتجاه كشف المورد: النولون دائن (له)، والسلف والدفعات مدين (عليه)،
+       والموجب = مستحق للمورد. Opening = صافي ما قبل الفترة، وClosing = صافي القسم. */
+    public record FreightSection(int VehicleCount, decimal Opening, List<StmtLine> Lines,
+        decimal TotalDebit, decimal TotalCredit, decimal Closing);
 
     public record StatementOut(string CustomerName, decimal Opening, List<StmtLine> Lines,
         decimal TotalDebit, decimal TotalCredit, decimal Closing);
+
+    public record SupplierStatementOut(string SupplierName, decimal Opening, List<StmtLine> Lines,
+        decimal TotalDebit, decimal TotalCredit, decimal Closing,
+        FreightSection? Freight = null, decimal? GrandClosing = null);
+
+    /* نتيجة بناء كشف طرف (عميل/مورد) — مصدر واحد للعرض والتصدير */
+    private record PartyStmt(string Name, string Code, decimal Opening, List<StmtLine> Lines,
+        decimal TotalDebit, decimal TotalCredit, decimal Closing,
+        FreightSection? Freight = null)
+    {
+        /* الختامي الكلي = ختامي الفواتير + صافي النولون غير المفوتر */
+        public decimal? GrandClosing => Freight is null ? null : Closing + Freight.Closing;
+    }
 
     // ═══════════════ الصناديق ═══════════════
 
@@ -466,10 +486,32 @@ public class TreasuryController : ControllerBase
             !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
             return Forbid();
         if (customerId <= 0) return BadRequest(new { message = "اختار العميل" });
+        var s = await BuildCustomerStatementAsync(customerId, from, to, ct);
+        if (s is null) return NotFound(new { message = "العميل مش موجود" });
+        return Ok(new StatementOut(s.Name, s.Opening, s.Lines, s.TotalDebit, s.TotalCredit, s.Closing));
+    }
 
+    [HttpGet("customer-statement/export")]
+    [Authorize]
+    public async Task<IActionResult> CustomerStatementExport(int customerId, DateTime? from,
+        DateTime? to, CancellationToken ct)
+    {
+        var uid = CurrentUserId();
+        if (!await _perms.HasAsync(uid, "CUSTOMER.STATEMENT", ct) &&
+            !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
+            return Forbid();
+        if (customerId <= 0) return BadRequest(new { message = "اختار العميل" });
+        var s = await BuildCustomerStatementAsync(customerId, from, to, ct);
+        if (s is null) return NotFound(new { message = "العميل مش موجود" });
+        return StatementExcel(s, supplierMode: false, from, to);
+    }
+
+    private async Task<PartyStmt?> BuildCustomerStatementAsync(int customerId, DateTime? from,
+        DateTime? to, CancellationToken ct)
+    {
         var cust = await _db.Customers.AsNoTracking()
             .FirstOrDefaultAsync(c => c.CustomerId == customerId && !c.IsDeleted, ct);
-        if (cust is null) return NotFound(new { message = "العميل مش موجود" });
+        if (cust is null) return null;
 
         var end = to ?? DateTime.UtcNow.Date.AddDays(1);
         var fromDate = DateOnly.FromDateTime(from ?? DateTime.MinValue);
@@ -551,8 +593,496 @@ public class TreasuryController : ControllerBase
             lines[i] = lines[i] with { Balance = bal };
         }
 
-        return Ok(new StatementOut(cust.NameAr, opening, lines,
-            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal));
+        return new PartyStmt(cust.NameAr, cust.CustomerCode, opening, lines,
+            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal);
+    }
+
+    // ═══════════════ كشف حساب المورد ═══════════════
+    /* مرآة كشف العميل باتجاه المورد: فاتورة المورد دائن (له)، والدفع مدين
+       (عليه)، والموجب = مستحق للمورد. الرصيد الافتتاحي المخزن موجب =
+       مستحق للمورد. قواعد الطي بالفترة نفسها حرفيًا. */
+
+    [HttpGet("supplier-statement")]
+    [Authorize]
+    public async Task<IActionResult> SupplierStatement(int supplierId, DateTime? from,
+        DateTime? to, CancellationToken ct)
+    {
+        var uid = CurrentUserId();
+        if (!await _perms.HasAsync(uid, "SUPPLIER.STATEMENT", ct) &&
+            !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
+            return Forbid();
+        if (supplierId <= 0) return BadRequest(new { message = "اختار المورد" });
+        var s = await BuildSupplierStatementAsync(supplierId, from, to, ct);
+        if (s is null) return NotFound(new { message = "المورد مش موجود" });
+        return Ok(new SupplierStatementOut(s.Name, s.Opening, s.Lines, s.TotalDebit, s.TotalCredit, s.Closing, s.Freight, s.GrandClosing));
+    }
+
+    [HttpGet("supplier-statement/export")]
+    [Authorize]
+    public async Task<IActionResult> SupplierStatementExport(int supplierId, DateTime? from,
+        DateTime? to, CancellationToken ct)
+    {
+        var uid = CurrentUserId();
+        if (!await _perms.HasAsync(uid, "SUPPLIER.STATEMENT", ct) &&
+            !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
+            return Forbid();
+        if (supplierId <= 0) return BadRequest(new { message = "اختار المورد" });
+        var s = await BuildSupplierStatementAsync(supplierId, from, to, ct);
+        if (s is null) return NotFound(new { message = "المورد مش موجود" });
+        return StatementExcel(s, supplierMode: true, from, to);
+    }
+
+    private async Task<PartyStmt?> BuildSupplierStatementAsync(int supplierId, DateTime? from,
+        DateTime? to, CancellationToken ct)
+    {
+        var sup = await _db.Suppliers.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.SupplierId == supplierId && !s.IsDeleted, ct);
+        if (sup is null) return null;
+
+        var end = to ?? DateTime.UtcNow.Date.AddDays(1);
+        var fromDate = DateOnly.FromDateTime(from ?? DateTime.MinValue);
+        var endDate = DateOnly.FromDateTime(end);
+
+        // رصيد أول المدة = فواتير ما قبل «من» − مدفوعات ما قبلها
+        var openingInvoices = await _db.SupplierInvoices.AsNoTracking()
+            .Where(i => !i.IsDeleted && i.SupplierId == supplierId && i.Status != "Cancelled" &&
+                        i.Status != "Draft" && i.InvoiceDate < fromDate)
+            .SumAsync(i => (decimal?)i.GrandTotal, ct) ?? 0;
+
+        var openingPayments = await _db.SupplierPayments.AsNoTracking()
+            .Where(p => !p.IsDeleted && p.SupplierId == supplierId && p.Status == "Posted" &&
+                        p.PaymentDate < fromDate)
+            .SumAsync(p => (decimal?)p.Amount, ct) ?? 0;
+
+        var opening = openingInvoices - openingPayments;
+
+        StmtLine? openingLine = null;
+        if (sup.OpeningBalance != 0)
+        {
+            if (sup.OpeningBalanceDate is null || sup.OpeningBalanceDate.Value < fromDate)
+            {
+                opening += sup.OpeningBalance;
+            }
+            else if (sup.OpeningBalanceDate.Value < endDate)
+            {
+                openingLine = new StmtLine(
+                    sup.OpeningBalanceDate.Value.ToDateTime(TimeOnly.MinValue),
+                    "OpeningBalance", "—", "رصيد افتتاحي",
+                    sup.OpeningBalance < 0 ? -sup.OpeningBalance : 0,
+                    sup.OpeningBalance > 0 ? sup.OpeningBalance : 0, 0);
+            }
+        }
+
+        var invoices = await _db.SupplierInvoices.AsNoTracking()
+            .Where(i => !i.IsDeleted && i.SupplierId == supplierId &&
+                        i.Status != "Cancelled" && i.Status != "Draft" &&
+                        i.InvoiceDate >= fromDate && i.InvoiceDate < endDate)
+            .OrderBy(i => i.InvoiceDate).ThenBy(i => i.SupplierInvoiceId)
+            .Select(i => new { i.InvoiceDate, i.SupplierInvoiceNumber, i.GrandTotal, i.Notes })
+            .ToListAsync(ct);
+
+        var payments = await _db.SupplierPayments.AsNoTracking()
+            .Where(p => !p.IsDeleted && p.SupplierId == supplierId && p.Status == "Posted" &&
+                        p.PaymentDate >= fromDate && p.PaymentDate < endDate)
+            .OrderBy(p => p.PaymentDate).ThenBy(p => p.SupplierPaymentId)
+            .Select(p => new { p.PaymentDate, p.SupplierPaymentNumber, p.Amount, p.ChequeNumber, p.Notes })
+            .ToListAsync(ct);
+
+        var lines = invoices
+            .Select(i => new StmtLine(i.InvoiceDate.ToDateTime(TimeOnly.MinValue),
+                "Invoice", i.SupplierInvoiceNumber,
+                ContainerNotes.Extract(i.Notes).CleanNotes, 0, i.GrandTotal, 0))
+            .Concat(payments.Select(p => new StmtLine(p.PaymentDate.ToDateTime(TimeOnly.MinValue),
+                "Payment", p.SupplierPaymentNumber,
+                p.ChequeNumber != null ? "شيك " + p.ChequeNumber : p.Notes, p.Amount, 0, 0)))
+            .OrderBy(l => l.Date)
+            .ToList();
+
+        if (openingLine is not null)
+        {
+            var idx = lines.FindIndex(l => l.Date >= openingLine.Date);
+            if (idx < 0) lines.Add(openingLine); else lines.Insert(idx, openingLine);
+        }
+
+        var bal = opening;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            bal += lines[i].Credit - lines[i].Debit;
+            lines[i] = lines[i] with { Balance = bal };
+        }
+
+        var freight = await BuildFreightSectionAsync(supplierId, from, end, ct);
+
+        return new PartyStmt(sup.NameAr, sup.SupplierCode, opening, lines,
+            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal, freight);
+    }
+
+    /* ═══════════════ قسم نولون سيارات المورد ═══════════════
+       نفس مكونات كشف حساب السيارات حرفيًا (نولون كامل − سلف عهدة بصافي
+       ردودها − مصاريف طريق − سلف تشغيل − مصروفات سيارة − دفعات نولون)
+       لكن باتجاه كشف المورد، ومجمعة على كل سيارات المورد، وباستبعاد
+       نولون الرحلات المفوترة في فاتورة معتمدة حتى لا يُحسب مرتين:
+       الرحلة تنتقل لقسم الفواتير عند اعتماد فاتورتها، والختامي الكلي
+       لا يتغير. المسودة لا تنقل الرحلة (ليست في قسم الفواتير بعد).
+       سلف الرحلة المفوترة تبقى خصمًا هنا لأن الفاتورة بإجمالي النولون.
+       تاريخ النولون تاريخ الرحلة المُدخل كما في كشف السيارات، والنسبة لمالك
+       السيارة وحده. الفترة: ما قبل «من» يُطوى في مرحّل القسم. */
+    private async Task<FreightSection?> BuildFreightSectionAsync(int supplierId,
+        DateTime? from, DateTime end, CancellationToken ct)
+    {
+        var vehicles = await _db.Vehicles.AsNoTracking()
+            .Where(v => !v.IsDeleted && v.SupplierId == supplierId)
+            .OrderBy(v => v.PlateNumber)
+            .Select(v => new { v.VehicleId, v.PlateNumber })
+            .ToListAsync(ct);
+        if (vehicles.Count == 0) return null;
+        var vehicleIds = vehicles.Select(v => v.VehicleId).ToList();
+        var plateOf = vehicles.ToDictionary(v => v.VehicleId, v => v.PlateNumber);
+        var start = (from ?? DateTime.MinValue).Date;
+        var endD = end.Date;
+
+        /* الرحلات المفوترة في فاتورة غير مسودة وغير ملغاة وتاريخها قبل نهاية
+           الفترة — نولونها في قسم الفواتير لا هنا */
+        var endDateOnly = DateOnly.FromDateTime(endD);
+        var billedTripIds = await _db.SupplierInvoiceItems.AsNoTracking()
+            .Where(i => i.TripId != null && i.SupplierInvoice != null &&
+                        !i.SupplierInvoice.IsDeleted &&
+                        i.SupplierInvoice.Status != "Cancelled" &&
+                        i.SupplierInvoice.Status != "Draft" &&
+                        i.SupplierInvoice.InvoiceDate < endDateOnly)
+            .Select(i => i.TripId!.Value).Distinct().ToListAsync(ct);
+        var billed = billedTripIds.ToHashSet();
+
+        var trips = await _db.Trips.AsNoTracking()
+            .Where(t => !t.IsDeleted && vehicleIds.Contains(t.VehicleId) &&
+                        (t.ActualStartAt ?? t.ActualEndAt) != null &&
+                        (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt) < endD)
+            .OrderBy(t => t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt)
+            .Select(t => new
+            {
+                t.TripId, t.VehicleId,
+                Date = (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt)!.Value,
+                t.TripNumber,
+                Freight = t.FreightAmount ?? 0m,
+                BookingRef = _db.TripOperations
+                    .Where(x => x.TripId == t.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingReference ?? x.Operation.Booking.BookingNumber)
+                    .FirstOrDefault(),
+                Dest = t.Destination != null ? t.Destination.NameAr : null,
+                Driver = t.Driver != null ? t.Driver.FullName : null
+            })
+            .ToListAsync(ct);
+
+        /* سلف عهد السائق: سطر لكل عهدة بتاريخ تسجيلها لا بتاريخ الرحلة */
+        var custodies = await _db.DriverCustodies.AsNoTracking()
+            .Where(c => !c.IsDeleted && c.OwnerType == "Driver" &&
+                        c.Trip != null && !c.Trip.IsDeleted &&
+                        vehicleIds.Contains(c.Trip.VehicleId) && c.CustodyDate < endD)
+            .OrderBy(c => c.CustodyDate)
+            .Select(c => new
+            {
+                c.CustodyDate, c.CustodyNumber, c.AllocationType,
+                Net = c.AmountIssued - c.AmountReturned,
+                VehicleId = c.Trip!.VehicleId,
+                TripNumber = c.Trip.TripNumber,
+                BookingRef = _db.TripOperations
+                    .Where(x => x.TripId == c.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingReference ?? x.Operation.Booking.BookingNumber)
+                    .FirstOrDefault(),
+                Driver = c.Trip.Driver != null ? c.Trip.Driver.FullName : null
+            })
+            .ToListAsync(ct);
+
+        /* سلف نولون من عهد تشغيل: سطر لكل مصروف بتاريخه */
+        var opsAdvances = await _db.Expenses.AsNoTracking()
+            .Where(e => !e.IsDeleted && e.CustodyId != null &&
+                        e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled" &&
+                        e.Trip != null && !e.Trip.IsDeleted &&
+                        vehicleIds.Contains(e.Trip.VehicleId) && e.ExpenseDate < endD)
+            .OrderBy(e => e.ExpenseDate)
+            .Select(e => new
+            {
+                e.ExpenseDate, e.ExpenseNumber, e.Amount,
+                VehicleId = e.Trip!.VehicleId,
+                TripNumber = e.Trip.TripNumber,
+                BookingRef = _db.TripOperations
+                    .Where(x => x.TripId == e.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingReference ?? x.Operation.Booking.BookingNumber)
+                    .FirstOrDefault(),
+                Driver = e.Trip.Driver != null ? e.Trip.Driver.FullName : null
+            })
+            .ToListAsync(ct);
+
+        var expenses = await _db.Expenses.AsNoTracking()
+            .Where(e => !e.IsDeleted && e.VehicleId != null && vehicleIds.Contains(e.VehicleId.Value) &&
+                        e.CustodyId == null && e.ExpenseDate < endD && e.Status != "Cancelled")
+            .OrderBy(e => e.ExpenseDate)
+            .Select(e => new
+            {
+                e.ExpenseDate, e.ExpenseNumber, e.Description, e.Amount,
+                VehicleId = e.VehicleId!.Value,
+                Driver = e.Driver != null ? e.Driver.FullName : null
+            })
+            .ToListAsync(ct);
+
+        /* دفعات النولون: على سيارة (VEHPAY) أو على المورد (SPAYV) —
+           دفعات الفواتير SPAY في قسم الفواتير أصلًا فلا تدخل هنا */
+        var payments = await _db.CashTransactions.AsNoTracking()
+            .Where(t => !t.IsDeleted && t.Status == "Posted" && t.TransactionDate < endD &&
+                        ((t.VehicleId != null && vehicleIds.Contains(t.VehicleId.Value)) ||
+                         (t.SupplierId == supplierId && t.ReferenceNumber != null &&
+                          t.ReferenceNumber.StartsWith("SPAYV:"))))
+            .OrderBy(t => t.TransactionDate)
+            .Select(t => new
+            {
+                t.TransactionDate, t.ReferenceNumber, t.Description, t.Amount, t.VehicleId
+            })
+            .ToListAsync(ct);
+
+        var all = new List<StmtLine>();
+        foreach (var t in trips)
+        {
+            var plate = plateOf.GetValueOrDefault(t.VehicleId);
+            if (t.Freight > 0 && !billed.Contains(t.TripId))
+                all.Add(new StmtLine(t.Date, "Freight", t.TripNumber,
+                    t.Dest is null ? "نولون نقلة" : $"نولون نقلة — {t.Dest}",
+                    0, t.Freight, 0, t.BookingRef, plate, t.Driver));
+        }
+        foreach (var c in custodies)
+        {
+            if (c.Net == 0) continue;
+            var isFreight = c.AllocationType == "Freight";
+            all.Add(new StmtLine(c.CustodyDate,
+                isFreight ? "CustodyFreight" : "CustodyRoad",
+                c.CustodyNumber,
+                (isFreight ? "سلفة نولون (من عهدة السائق)" : "مصاريف طريق (من عهدة السائق)") + $" — رحلة {c.TripNumber}",
+                c.Net > 0 ? c.Net : 0, c.Net < 0 ? -c.Net : 0, 0,
+                c.BookingRef, plateOf.GetValueOrDefault(c.VehicleId), c.Driver));
+        }
+        foreach (var a in opsAdvances)
+            if (a.Amount > 0)
+                all.Add(new StmtLine(a.ExpenseDate, "OpsAdvance", a.ExpenseNumber,
+                    $"سلفة نولون (من عهدة تشغيل) — رحلة {a.TripNumber}",
+                    a.Amount, 0, 0, a.BookingRef,
+                    plateOf.GetValueOrDefault(a.VehicleId), a.Driver));
+        foreach (var e in expenses)
+            all.Add(new StmtLine(e.ExpenseDate, "VehicleExpense", e.ExpenseNumber,
+                e.Description, e.Amount, 0, 0, null,
+                plateOf.GetValueOrDefault(e.VehicleId), e.Driver));
+        foreach (var pay in payments)
+            all.Add(new StmtLine(pay.TransactionDate, "FreightPayment",
+                pay.ReferenceNumber ?? "—", pay.Description ?? "دفعة نولون",
+                pay.Amount, 0, 0, null,
+                pay.VehicleId is null ? null : plateOf.GetValueOrDefault(pay.VehicleId.Value), null));
+
+        all = all.OrderBy(l => l.Date).ToList();
+        var opening = all.Where(l => l.Date < start).Sum(l => l.Credit - l.Debit);
+        var lines = all.Where(l => l.Date >= start).ToList();
+        var bal = opening;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            bal += lines[i].Credit - lines[i].Debit;
+            lines[i] = lines[i] with { Balance = bal };
+        }
+
+        return new FreightSection(vehicles.Count, opening, lines,
+            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal);
+    }
+
+    /* تصدير كشف الطرف إكسيل — نفس بيانات العرض والفترة، أرقام حقيقية */
+    private IActionResult StatementExcel(PartyStmt s, bool supplierMode, DateTime? from, DateTime? to)
+    {
+        var title = supplierMode ? "كشف حساب المورد" : "كشف حساب العميل";
+        var partyLabel = supplierMode ? "المورد" : "العميل";
+        var closingLabel = s.Closing == 0 ? "الرصيد الختامي — لا رصيد مستحق"
+            : supplierMode
+                ? (s.Closing > 0 ? "الرصيد الختامي المستحق للمورد" : "الرصيد الختامي المستحق على المورد")
+                : (s.Closing > 0 ? "الرصيد الختامي المستحق على العميل" : "الرصيد الختامي المستحق للعميل");
+
+        using var wb = new XLWorkbook();
+        var ws = wb.AddWorksheet(title);
+        ws.RightToLeft = true;
+        ws.PageSetup.PaperSize = XLPaperSize.A4Paper;
+        ws.PageSetup.FitToPages(1, 0);
+
+        ws.Cell(1, 1).Value = title;
+        ws.Cell(1, 1).Style.Font.Bold = true;
+        ws.Cell(1, 1).Style.Font.FontSize = 15;
+        ws.Cell(1, 1).Style.Font.FontColor = XLColor.FromHtml("#0A1B3B");
+        ws.Cell(2, 1).Value = $"{partyLabel}: {s.Name} · الكود: {s.Code}";
+        ws.Cell(2, 1).Style.Font.Bold = true;
+        ws.Cell(3, 1).Value =
+            $"الفترة: من {(from?.ToString("yyyy-MM-dd") ?? "البداية")} إلى {(to?.ToString("yyyy-MM-dd") ?? "اليوم")}" +
+            $" · تاريخ التصدير: {DateTime.Today:yyyy-MM-dd}";
+
+        var heads = new[] { "التاريخ", "المستند", "البيان", "مدين", "دائن", "الرصيد الجاري" };
+        for (var i = 0; i < heads.Length; i++)
+        {
+            var hc = ws.Cell(5, i + 1);
+            hc.Value = heads[i];
+            hc.Style.Font.Bold = true;
+            hc.Style.Font.FontColor = XLColor.White;
+            hc.Style.Fill.BackgroundColor = XLColor.FromHtml("#0B56DF");
+            hc.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            hc.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        }
+        ws.SheetView.FreezeRows(5);
+
+        string KindAr(string k) => k switch
+        {
+            "Invoice" => supplierMode ? "فاتورة مورد" : "فاتورة مبيعات",
+            "CreditNote" => "إشعار دائن",
+            "Payment" => supplierMode ? "سند صرف" : "سند قبض",
+            "OpeningBalance" => "رصيد افتتاحي",
+            "Freight" => "نولون نقلة",
+            "CustodyFreight" => "سلفة نولون",
+            "CustodyRoad" => "مصاريف طريق",
+            "OpsAdvance" => "سلفة نولون تشغيل",
+            "VehicleExpense" => "مصروف سيارة",
+            "FreightPayment" => "دفعة نولون",
+            _ => k
+        };
+
+        var r = 6;
+        /* سطر الرصيد المرحل */
+        if (from is not null) { ws.Cell(r, 1).Value = from.Value.Date; ws.Cell(r, 1).Style.NumberFormat.Format = "yyyy-mm-dd"; }
+        ws.Cell(r, 2).Value = "رصيد مرحل";
+        ws.Cell(r, 3).Value = "الرصيد المرحل من قبل الفترة";
+        var openDebit = supplierMode ? (s.Opening < 0 ? -s.Opening : 0) : (s.Opening > 0 ? s.Opening : 0);
+        var openCredit = supplierMode ? (s.Opening > 0 ? s.Opening : 0) : (s.Opening < 0 ? -s.Opening : 0);
+        if (openDebit != 0) ws.Cell(r, 4).Value = openDebit;
+        if (openCredit != 0) ws.Cell(r, 5).Value = openCredit;
+        ws.Cell(r, 6).Value = s.Opening;
+        for (var i = 1; i <= 6; i++)
+        {
+            ws.Cell(r, i).Style.Font.Bold = true;
+            ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF8EE");
+        }
+        r++;
+
+        foreach (var l in s.Lines)
+        {
+            ws.Cell(r, 1).Value = l.Date.Date;
+            ws.Cell(r, 1).Style.NumberFormat.Format = "yyyy-mm-dd";
+            ws.Cell(r, 2).Value = l.Kind == "OpeningBalance" ? KindAr(l.Kind) : $"{KindAr(l.Kind)} {l.Ref}";
+            ws.Cell(r, 3).Value = l.Kind == "OpeningBalance"
+                ? $"رصيد سابق كما في {l.Date:yyyy-MM-dd}"
+                : (string.IsNullOrWhiteSpace(l.Description) ? "—" : l.Description);
+            if (l.Debit != 0) ws.Cell(r, 4).Value = l.Debit;
+            if (l.Credit != 0) ws.Cell(r, 5).Value = l.Credit;
+            ws.Cell(r, 6).Value = l.Balance;
+            r++;
+        }
+
+        ws.Cell(r, 3).Value = "إجمالي المدة";
+        ws.Cell(r, 4).Value = s.TotalDebit;
+        ws.Cell(r, 5).Value = s.TotalCredit;
+        ws.Cell(r, 6).Value = s.Closing;
+        for (var i = 1; i <= 6; i++)
+        {
+            ws.Cell(r, i).Style.Font.Bold = true;
+            ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF3FB");
+            ws.Cell(r, i).Style.Border.TopBorder = XLBorderStyleValues.Medium;
+        }
+        r++;
+
+        ws.Cell(r, 3).Value = closingLabel;
+        ws.Cell(r, 6).Value = Math.Abs(s.Closing);
+        for (var i = 1; i <= 6; i++)
+        {
+            ws.Cell(r, i).Style.Font.Bold = true;
+            ws.Cell(r, i).Style.Font.FontColor = XLColor.White;
+            ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#0A1B3B");
+        }
+        ws.Cell(r, 6).Style.Font.FontColor = XLColor.FromHtml("#FFC98A");
+        r++;
+
+        /* قسم نولون سيارات المورد + الختامي الكلي */
+        if (s.Freight is not null)
+        {
+            var f = s.Freight;
+            r++;
+            ws.Cell(r, 1).Value = $"نولون سيارات المورد ({f.VehicleCount} سيارة) — غير المفوتر";
+            ws.Cell(r, 1).Style.Font.Bold = true;
+            ws.Cell(r, 1).Style.Font.FontSize = 13;
+            ws.Cell(r, 1).Style.Font.FontColor = XLColor.FromHtml("#0A1B3B");
+            r++;
+            for (var i = 0; i < heads.Length; i++)
+            {
+                var hc = ws.Cell(r, i + 1);
+                hc.Value = heads[i];
+                hc.Style.Font.Bold = true;
+                hc.Style.Font.FontColor = XLColor.White;
+                hc.Style.Fill.BackgroundColor = XLColor.FromHtml("#0B56DF");
+                hc.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                hc.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            }
+            r++;
+            if (from is not null) { ws.Cell(r, 1).Value = from.Value.Date; ws.Cell(r, 1).Style.NumberFormat.Format = "yyyy-mm-dd"; }
+            ws.Cell(r, 2).Value = "رصيد مرحل";
+            ws.Cell(r, 3).Value = "صافي النولون المرحل من قبل الفترة";
+            if (f.Opening < 0) ws.Cell(r, 4).Value = -f.Opening;
+            if (f.Opening > 0) ws.Cell(r, 5).Value = f.Opening;
+            ws.Cell(r, 6).Value = f.Opening;
+            for (var i = 1; i <= 6; i++)
+            {
+                ws.Cell(r, i).Style.Font.Bold = true;
+                ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF8EE");
+            }
+            r++;
+            foreach (var l in f.Lines)
+            {
+                ws.Cell(r, 1).Value = l.Date.Date;
+                ws.Cell(r, 1).Style.NumberFormat.Format = "yyyy-mm-dd";
+                ws.Cell(r, 2).Value = $"{KindAr(l.Kind)} {l.Ref}";
+                var desc = string.Join(" · ", new[] { l.Plate, l.Driver,
+                    l.SubRef is null ? null : $"حجز {l.SubRef}", l.Description }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+                ws.Cell(r, 3).Value = string.IsNullOrWhiteSpace(desc) ? "—" : desc;
+                if (l.Debit != 0) ws.Cell(r, 4).Value = l.Debit;
+                if (l.Credit != 0) ws.Cell(r, 5).Value = l.Credit;
+                ws.Cell(r, 6).Value = l.Balance;
+                r++;
+            }
+            ws.Cell(r, 3).Value = "صافي نولون السيارات";
+            ws.Cell(r, 4).Value = f.TotalDebit;
+            ws.Cell(r, 5).Value = f.TotalCredit;
+            ws.Cell(r, 6).Value = f.Closing;
+            for (var i = 1; i <= 6; i++)
+            {
+                ws.Cell(r, i).Style.Font.Bold = true;
+                ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF3FB");
+                ws.Cell(r, i).Style.Border.TopBorder = XLBorderStyleValues.Medium;
+            }
+            r += 2;
+            var grand = s.GrandClosing ?? s.Closing;
+            ws.Cell(r, 3).Value = grand == 0 ? "الرصيد الختامي الكلي — لا رصيد مستحق"
+                : grand > 0 ? "الرصيد الختامي الكلي المستحق للمورد"
+                            : "الرصيد الختامي الكلي المستحق على المورد";
+            ws.Cell(r, 6).Value = Math.Abs(grand);
+            for (var i = 1; i <= 6; i++)
+            {
+                ws.Cell(r, i).Style.Font.Bold = true;
+                ws.Cell(r, i).Style.Font.FontSize = 12;
+                ws.Cell(r, i).Style.Font.FontColor = XLColor.White;
+                ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#0A1B3B");
+            }
+            ws.Cell(r, 6).Style.Font.FontColor = XLColor.FromHtml("#FFC98A");
+        }
+
+        ws.Range(6, 4, r, 6).Style.NumberFormat.Format = "#,##0.00";
+        ws.Column(1).Width = 13;
+        ws.Column(2).Width = 24;
+        ws.Column(3).Width = 44;
+        ws.Column(4).Width = 16;
+        ws.Column(5).Width = 16;
+        ws.Column(6).Width = 17;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return File(ms.ToArray(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"statement-{s.Code}-{DateTime.Today:yyyyMMdd}.xlsx");
     }
 
     // ═══════════════ إدارة الخزائن — المرحلة 2 ═══════════════

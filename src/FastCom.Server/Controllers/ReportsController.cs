@@ -448,16 +448,16 @@ public class ReportsController : ControllerBase
             .ToListAsync(ct);
 
         // ── نولون السائقين (تكلفة مباشرة لا تمر بجدول المصروفات) ──
-        //    التعريف الموحد للاعتراف: من بدء الرحلة (ActualStartAt ?? ActualEndAt)
-        //    وبتاريخ البدء تُنسب للفترة — نفسه في تقرير العمليات وكشف حساب السيارة
+        //    التعريف الموحد: تاريخ الرحلة المُدخل (PlannedStartAt ?? ActualStartAt ?? ActualEndAt)
+        //    وبه تُنسب للفترة — نفسه في تقرير العمليات وكشف حساب السيارة
         var freightTripsAll = await _db.Trips.AsNoTracking()
             .Where(x => !x.IsDeleted && x.Status != "Cancelled"
                         && (x.ActualStartAt != null || x.ActualEndAt != null)
                         && x.FreightAmount != null && x.FreightAmount > 0)
-            .Select(x => new { x.ActualStartAt, x.ActualEndAt, x.FreightAmount })
+            .Select(x => new { x.ActualStartAt, x.PlannedStartAt, x.ActualEndAt, x.FreightAmount })
             .ToListAsync(ct);
         var freightTrips = freightTripsAll
-            .Select(x => new { Date = (x.ActualStartAt ?? x.ActualEndAt)!.Value, x.FreightAmount })
+            .Select(x => new { Date = (x.PlannedStartAt ?? x.ActualStartAt ?? x.ActualEndAt)!.Value, x.FreightAmount })
             .Where(x => x.Date >= f && x.Date <= t)
             .ToList();
         var freightTotal = freightTrips.Sum(x => x.FreightAmount!.Value);
@@ -973,7 +973,7 @@ public class ReportsController : ControllerBase
                     .Select(s => new { s.SupplierId, s.NameAr }).ToListAsync(ct))
                 .ToDictionary(x => x.SupplierId, x => x.NameAr);
 
-        return inv
+        var rows = inv
             .Where(x => x.GrandTotal - x.PaidAmount > 0)
             .GroupBy(x => x.SupplierId)
             .Select(g =>
@@ -987,7 +987,7 @@ public class ReportsController : ControllerBase
                 decimal Sum(Func<(decimal Bal, int? Days), bool> f) =>
                     open.Where(f).Sum(x => x.Bal);
 
-                return new AgingRow(
+                return (Id: g.Key, Row: new AgingRow(
                     names.TryGetValue(g.Key, out var n) ? n : "—",
                     open.Count,
                     Sum(x => x.Days is not null && x.Days <= 30),
@@ -995,8 +995,38 @@ public class ReportsController : ControllerBase
                     Sum(x => x.Days is not null && x.Days > 60 && x.Days <= 90),
                     Sum(x => x.Days is not null && x.Days > 90),
                     Sum(x => x.Days is null),
-                    open.Sum(x => x.Bal));
+                    open.Sum(x => x.Bal)));
             })
+            .ToList();
+
+        /* الرصيد الافتتاحي للمورد يدخل مجموع أعمار ديونه في شريحة
+           «بلا تاريخ استحقاق»، ويظهر المورد حتى لو لم تكن له فواتير
+           مفتوحة — مرآة أعمار مديونية العملاء. */
+        var openings = await _db.Suppliers.AsNoTracking()
+            .Where(s => !s.IsDeleted && s.OpeningBalance != 0)
+            .Select(s => new { s.SupplierId, s.NameAr, s.OpeningBalance })
+            .ToListAsync(ct);
+
+        foreach (var ob in openings)
+        {
+            var ix = rows.FindIndex(r => r.Id == ob.SupplierId);
+            if (ix >= 0)
+            {
+                var r = rows[ix].Row;
+                rows[ix] = (ob.SupplierId, r with
+                {
+                    NoDue   = r.NoDue + ob.OpeningBalance,
+                    Balance = r.Balance + ob.OpeningBalance
+                });
+            }
+            else
+            {
+                rows.Add((ob.SupplierId, new AgingRow(
+                    ob.NameAr, 0, 0, 0, 0, 0, ob.OpeningBalance, ob.OpeningBalance)));
+            }
+        }
+
+        return rows.Select(r => r.Row)
             .OrderByDescending(x => x.Balance)
             .ToList();
     }
@@ -2591,7 +2621,9 @@ public class ReportsController : ControllerBase
 
         var freight = (await _db.Trips.AsNoTracking()
             .Where(x => !x.IsDeleted && vehIds.Contains(x.VehicleId) &&
-                        (x.ActualStartAt ?? x.ActualEndAt) != null && (x.ActualStartAt ?? x.ActualEndAt) >= f && (x.ActualStartAt ?? x.ActualEndAt) <= t)
+                        (x.ActualStartAt ?? x.ActualEndAt) != null &&
+                        (x.PlannedStartAt ?? x.ActualStartAt ?? x.ActualEndAt) >= f &&
+                        (x.PlannedStartAt ?? x.ActualStartAt ?? x.ActualEndAt) <= t)
             .GroupBy(x => x.VehicleId)
             .Select(g => new { VehicleId = g.Key, Total = g.Sum(x => (decimal?)x.FreightAmount) })
             .ToListAsync(ct)).ToDictionary(x => x.VehicleId, x => x.Total ?? 0);
@@ -2603,7 +2635,9 @@ public class ReportsController : ControllerBase
            عهدة السائق وحدها فاختلف صافي السيارة بين الشاشتين */
         var periodTrips = await _db.Trips.AsNoTracking()
             .Where(x => !x.IsDeleted && vehIds.Contains(x.VehicleId) &&
-                        (x.ActualStartAt ?? x.ActualEndAt) != null && (x.ActualStartAt ?? x.ActualEndAt) >= f && (x.ActualStartAt ?? x.ActualEndAt) <= t)
+                        (x.ActualStartAt ?? x.ActualEndAt) != null &&
+                        (x.PlannedStartAt ?? x.ActualStartAt ?? x.ActualEndAt) >= f &&
+                        (x.PlannedStartAt ?? x.ActualStartAt ?? x.ActualEndAt) <= t)
             .Select(x => new { x.TripId, x.VehicleId })
             .ToListAsync(ct);
         var tripVeh  = periodTrips.ToDictionary(x => x.TripId, x => x.VehicleId);

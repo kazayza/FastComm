@@ -1,0 +1,119 @@
+@page "/suppliers/{Id:int}/statement"
+@attribute [Authorize]
+@using System.Net.Http.Json
+@using FastCom.Client.Auth
+@inject HttpClient Http
+@inject AuthService Auth
+@inject CompanyService Company
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<PageTitle>كشف حساب مورد — فاست كوم</PageTitle>
+
+@* #106 + إعادة التصميم المعتمدة 2026-12-14 — نفس مصدر البيانات والحساب:
+   GET api/treasury/supplier-statement، بصلاحية SUPPLIER.STATEMENT.
+   العرض في مكوّن StatementSheet المشترك مع كشف العميل. *@
+<StatementSheet Title="كشف حساب المورد" PartyLabel="المورد"
+                PartyName="@(_head?.NameAr ?? _stmt?.PartyName)" PartyCode="@_head?.SupplierCode"
+                BackLabel="عودة إلى الموردين" BackUrl="/suppliers"
+                CompanyName="@_co.DisplayName" PermissionCode="SUPPLIER.STATEMENT"
+                CanView="CanStatement" Loading="_loading" SupplierMode="true"
+                Stmt="_stmt" From="@_from" To="@_to"
+                AppliedFrom="@_appliedFrom" AppliedTo="@_appliedTo"
+                OnLoad="Load" OnPrint="Print" OnExcel="ExportExcel" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    public class SuppHead
+    {
+        public int SupplierId { get; set; }
+        public string SupplierCode { get; set; } = "";
+        public string NameAr { get; set; } = "";
+    }
+
+    /* شكل رد الخادم كما هو — يُحوَّل لنموذج المكوّن دون أي تغيير حسابي */
+    public class StatementDto
+    {
+        public string SupplierName { get; set; } = "";
+        public decimal Opening { get; set; }
+        public List<StatementSheet.StmtLine> Lines { get; set; } = new();
+        public decimal TotalDebit { get; set; }
+        public decimal TotalCredit { get; set; }
+        public decimal Closing { get; set; }
+        public StatementSheet.FreightSection? Freight { get; set; }
+        public decimal? GrandClosing { get; set; }
+    }
+
+    private AuthUser? _user;
+    private bool CanStatement => _user?.Can("SUPPLIER.STATEMENT") ?? false;
+
+    private CompanyInfo _co = new();
+    private SuppHead? _head;
+    private StatementSheet.Statement? _stmt;
+    private bool _loading = true;
+    private string? _from;
+    private string? _to;
+    private string? _appliedFrom;
+    private string? _appliedTo;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await Auth.GetUserAsync();
+        if (!CanStatement) { _loading = false; return; }
+
+        _co = await Company.GetAsync();
+        _from = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1).ToString("yyyy-MM-dd");
+        _to = null;
+
+        try { _head = await Http.GetFromJsonAsync<SuppHead>($"api/suppliers/{Id}"); }
+        catch { _head = null; }
+
+        await Load((_from, _to));
+    }
+
+    private async Task Load((string? From, string? To) p)
+    {
+        _from = p.From; _to = p.To;
+        _loading = true;
+        try
+        {
+            var url = $"api/treasury/supplier-statement?supplierId={Id}";
+            if (!string.IsNullOrWhiteSpace(_from)) url += "&from=" + Uri.EscapeDataString(_from);
+            if (!string.IsNullOrWhiteSpace(_to)) url += "&to=" + Uri.EscapeDataString(_to);
+            var dto = await Http.GetFromJsonAsync<StatementDto>(url);
+            _stmt = dto is null ? null : new StatementSheet.Statement
+            {
+                PartyName = dto.SupplierName, Opening = dto.Opening, Lines = dto.Lines,
+                TotalDebit = dto.TotalDebit, TotalCredit = dto.TotalCredit, Closing = dto.Closing,
+                Freight = dto.Freight, GrandClosing = dto.GrandClosing
+            };
+            _appliedFrom = _from; _appliedTo = _to;
+        }
+        catch (Exception ex) { Snackbar.Add("فشل تحميل الكشف: " + ex.Message, Severity.Error); }
+        finally { _loading = false; }
+    }
+
+    private async Task ExportExcel()
+    {
+        try
+        {
+            var url = "api/treasury/supplier-statement/export?supplierId=" + Id;
+            if (!string.IsNullOrWhiteSpace(_appliedFrom)) url += "&from=" + Uri.EscapeDataString(_appliedFrom);
+            if (!string.IsNullOrWhiteSpace(_appliedTo)) url += "&to=" + Uri.EscapeDataString(_appliedTo);
+            var bytes = await Http.GetByteArrayAsync(url);
+            if (bytes is null || bytes.Length == 0) throw new Exception("الخادم لم يرجع ملف التصدير");
+            await JS.InvokeAsync<bool>("fastcom.downloadBase64", Convert.ToBase64String(bytes),
+                $"statement-{_head?.SupplierCode ?? Id.ToString()}-{DateTime.Today:yyyyMMdd}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            Snackbar.Add("تم تصدير كشف الحساب إكسيل بنجاح", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add("فشل التصدير: " + ex.Message, Severity.Error); }
+    }
+
+    private async Task Print()
+    {
+        try { await JS.InvokeAsync<bool>("fastcom.printPage"); }
+        catch (Exception ex) { Snackbar.Add("تعذّرت الطباعة: " + ex.Message, Severity.Error); }
+    }
+}

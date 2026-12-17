@@ -284,6 +284,249 @@ public class PriceListsController : ControllerBase
     }
 
     // ══════════════════════════════════════════════════════════════
+    //  زيادة بنسبة — إغلاق القائمة وفتح قائمة جديدة من تاريخ الزيادة
+    // ══════════════════════════════════════════════════════════════
+
+    /* نموذج المالك: عند اعتماد الزيادة تُغلق القائمة القديمة
+       (ValidTo = تاريخ الزيادة − يوم) وتُفتح قائمة جديدة سارية من تاريخ
+       الزيادة نفسه بقواعد منسوخة بالأسعار المعدّلة — بلا تداخل وبلا فجوة،
+       فلا تتنافس قائمتان في price-suggest. المستندات القائمة لا تتأثر
+       (بنود الإيراد والفواتير تحفظ سعرها لقطة). المعاينة والتطبيق يمران
+       بنفس الحساب (BuildIncreaseAsync) فتتطابق أرقام المعاينة مع المنفّذ،
+       وأي سعر عدّله المستخدم في المعاينة يصل كتجاوز (Override) ويكسب. */
+
+    public record IncreaseRequest(decimal Percent, string EffectiveDate, bool IncludeCost,
+        string? NewCode, string? NewName, List<IncreaseOverride>? Overrides);
+
+    public record IncreaseOverride(long RuleId, decimal NewUnitPrice, decimal? NewCostPrice);
+
+    public record IncreaseRow(long RuleId, string CustomerName, string ServiceName, string Dims,
+        decimal OldUnitPrice, decimal NewUnitPrice, decimal? OldCostPrice, decimal? NewCostPrice);
+
+    private sealed class IncreasePlan
+    {
+        public required PriceList Source;
+        public required DateOnly Effective;
+        public required List<CustomerPriceRule> Rules;
+        public required Dictionary<long, (decimal Unit, decimal? Cost)> Prices;
+        public int ExcludedCount;
+    }
+
+    /* التقريب لأقرب عشرة لأعلى — الرقم المستدير أصلًا يبقى كما هو */
+    private static decimal RoundUp10(decimal v) => Math.Ceiling(v / 10m) * 10m;
+
+    private async Task<(string? Error, IncreasePlan? Plan)> BuildIncreaseAsync(
+        int id, IncreaseRequest? req, CancellationToken ct)
+    {
+        if (req is null) return ("البيانات غير كاملة", null);
+        if (req.Percent == 0) return ("نسبة الزيادة لا يمكن أن تكون صفرًا", null);
+        if (req.Percent <= -100) return ("النسبة يجب أن تكون أكبر من ‎-100%‎", null);
+        if (req.Percent > 1000) return ("النسبة أكبر من الحد المسموح (1000%) — راجع الرقم", null);
+        if (!DateOnly.TryParse(req.EffectiveDate, out var eff))
+            return ("تاريخ الزيادة غير صالح", null);
+        if (eff < DateOnly.FromDateTime(DateTime.UtcNow))
+            return ("تاريخ الزيادة لا يمكن أن يكون في الماضي — اختر اليوم أو تاريخًا قادمًا", null);
+
+        var src = await _db.PriceLists.FirstOrDefaultAsync(p => p.PriceListId == id, ct);
+        if (src is null) return ("قائمة الأسعار غير موجودة", null);
+        if (src.IsDeleted || !src.IsActive)
+            return ("القائمة غير مفعّلة — اختر قائمة سارية لتطبيق الزيادة عليها", null);
+        if (eff <= src.ValidFrom)
+            return ("تاريخ الزيادة يجب أن يكون بعد تاريخ بداية سريان القائمة", null);
+        if (src.ValidTo is not null && src.ValidTo < eff)
+            return ("القائمة منتهية قبل تاريخ الزيادة — لا يمكن تطبيق الزيادة عليها", null);
+
+        var all = await _db.CustomerPriceRules
+            .Where(r => r.PriceListId == id && !r.IsDeleted)
+            .ToListAsync(ct);
+        /* تُنسخ القواعد السارية في تاريخ الزيادة فقط — المنتهية والموقوفة
+           والمجدولة بعد التاريخ تبقى في القائمة القديمة تاريخًا كما هي */
+        var rules = all.Where(r => r.IsActive && r.ValidFrom <= eff &&
+                                   (r.ValidTo == null || r.ValidTo >= eff)).ToList();
+        if (rules.Count == 0)
+            return ("لا توجد قواعد سارية في هذه القائمة في تاريخ الزيادة — لم يُنشأ شيء", null);
+
+        var factor = 1m + req.Percent / 100m;
+        var overrides = (req.Overrides ?? new()).GroupBy(o => o.RuleId)
+            .ToDictionary(g => g.Key, g => g.Last());
+        var prices = new Dictionary<long, (decimal, decimal?)>();
+        foreach (var r in rules)
+        {
+            var unit = RoundUp10(r.UnitPrice * factor);
+            decimal? cost = r.CostPrice is null ? null
+                : req.IncludeCost ? RoundUp10(r.CostPrice.Value * factor) : r.CostPrice;
+            if (overrides.TryGetValue(r.CustomerPriceRuleId, out var ov))
+            {
+                if (ov.NewUnitPrice < 0) return ("يوجد سعر بيع سالب في المعاينة — راجع الأرقام", null);
+                if (ov.NewCostPrice is < 0) return ("يوجد سعر تكلفة سالب في المعاينة — راجع الأرقام", null);
+                unit = ov.NewUnitPrice;
+                if (ov.NewCostPrice is not null) cost = ov.NewCostPrice;
+            }
+            prices[r.CustomerPriceRuleId] = (unit, cost);
+        }
+
+        return (null, new IncreasePlan
+        {
+            Source = src, Effective = eff, Rules = rules, Prices = prices,
+            ExcludedCount = all.Count - rules.Count
+        });
+    }
+
+    private async Task<string> SuggestCodeAsync(PriceList src, DateOnly eff, CancellationToken ct)
+    {
+        var suffix = $"-{eff:yyMM}";
+        for (var n = 1; ; n++)
+        {
+            var tail = n == 1 ? suffix : $"{suffix}-{n}";
+            var baseCode = src.PriceListCode;
+            if (baseCode.Length + tail.Length > 30) baseCode = baseCode[..(30 - tail.Length)];
+            var candidate = baseCode + tail;
+            if (!await _db.PriceLists.AnyAsync(
+                    p => p.PriceListCode.ToLower() == candidate.ToLower(), ct))
+                return candidate;
+        }
+    }
+
+    private static string SuggestName(PriceList src, DateOnly eff)
+    {
+        var name = $"{src.NameAr} — من {eff:yyyy-MM-dd}";
+        return name.Length > 150 ? name[..150] : name;
+    }
+
+    private static string DimsOf(RuleItem r)
+    {
+        var d = new List<string>();
+        if (!string.IsNullOrWhiteSpace(r.PortName))          d.Add(r.PortName!);
+        if (!string.IsNullOrWhiteSpace(r.DestinationName))   d.Add(r.DestinationName!);
+        if (!string.IsNullOrWhiteSpace(r.TahteeqPortName))   d.Add("تعتيق: " + r.TahteeqPortName!);
+        if (!string.IsNullOrWhiteSpace(r.ContainerTypeName)) d.Add(r.ContainerTypeName!);
+        if (!string.IsNullOrWhiteSpace(r.TripTypeName))      d.Add(r.TripTypeName!);
+        return d.Count == 0 ? "— بدون أبعاد —" : string.Join(" · ", d);
+    }
+
+    /// <summary>معاينة الزيادة — حساب فقط، لا يكتب شيئًا.</summary>
+    [HttpPost("{id:int}/increase-preview")]
+    [Authorize(Policy = "PERM:PRICING.EDIT")]
+    public async Task<IActionResult> IncreasePreview(int id, [FromBody] IncreaseRequest req, CancellationToken ct)
+    {
+        var (err, plan) = await BuildIncreaseAsync(id, req, ct);
+        if (err is not null || plan is null) return BadRequest(new { message = err });
+
+        var ids = plan.Rules.Select(r => r.CustomerPriceRuleId).ToList();
+        var items = await ProjectAsync(
+            _db.CustomerPriceRules.AsNoTracking().Where(r => ids.Contains(r.CustomerPriceRuleId)), ct);
+        var byId = items.ToDictionary(i => i.CustomerPriceRuleId);
+        var rows = plan.Rules
+            .OrderByDescending(r => byId[r.CustomerPriceRuleId].Specificity)
+            .ThenBy(r => r.Priority)
+            .Select(r =>
+            {
+                var i = byId[r.CustomerPriceRuleId];
+                var (unit, cost) = plan.Prices[r.CustomerPriceRuleId];
+                return new IncreaseRow(r.CustomerPriceRuleId, i.CustomerName, i.ServiceName,
+                    DimsOf(i), r.UnitPrice, unit, r.CostPrice, cost);
+            }).ToList();
+
+        return Ok(new
+        {
+            sourceName    = plan.Source.NameAr,
+            effectiveDate = plan.Effective.ToString("yyyy-MM-dd"),
+            closingDate   = plan.Effective.AddDays(-1).ToString("yyyy-MM-dd"),
+            suggestedCode = await SuggestCodeAsync(plan.Source, plan.Effective, ct),
+            suggestedName = SuggestName(plan.Source, plan.Effective),
+            ruleCount     = rows.Count,
+            excludedCount = plan.ExcludedCount,
+            rows
+        });
+    }
+
+    /// <summary>
+    /// اعتماد الزيادة — قائمة جديدة + قواعد منسوخة + إغلاق القديمة،
+    /// الكل في معاملة واحدة: إما يتم كله أو لا يتم شيء.
+    /// </summary>
+    [HttpPost("{id:int}/increase-apply")]
+    [Authorize(Policy = "PERM:PRICING.EDIT")]
+    public async Task<IActionResult> IncreaseApply(int id, [FromBody] IncreaseRequest req, CancellationToken ct)
+    {
+        var (err, plan) = await BuildIncreaseAsync(id, req, ct);
+        if (err is not null || plan is null) return BadRequest(new { message = err });
+
+        var code = (req.NewCode ?? "").Trim();
+        var name = (req.NewName ?? "").Trim();
+        if (code.Length == 0)  return BadRequest(new { message = "كود القائمة الجديدة مطلوب" });
+        if (code.Length > 30)  return BadRequest(new { message = "الكود أطول من 30 حرفًا" });
+        if (name.Length == 0)  return BadRequest(new { message = "اسم القائمة الجديدة مطلوب" });
+        if (name.Length > 150) return BadRequest(new { message = "الاسم أطول من 150 حرفًا" });
+        if (await _db.PriceLists.AnyAsync(p => p.PriceListCode.ToLower() == code.ToLower(), ct))
+            return BadRequest(new { message = $"الكود «{code.ToUpperInvariant()}» موجود أصلًا — اختر كودًا آخر" });
+
+        var src = plan.Source;
+        var eff = plan.Effective;
+        var uid = UserId(User);
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var list = new PriceList
+            {
+                PriceListCode = code.ToUpperInvariant(),
+                NameAr        = name,
+                NameEn        = src.NameEn,
+                CurrencyCode  = string.IsNullOrWhiteSpace(src.CurrencyCode) ? "EGP" : src.CurrencyCode,
+                ValidFrom     = eff,
+                ValidTo       = src.ValidTo,
+                IsActive      = true,
+                IsDeleted     = false,
+                CreatedBy     = uid
+            };
+            _db.PriceLists.Add(list);
+            await _db.SaveChangesAsync(ct);
+
+            foreach (var r in plan.Rules)
+            {
+                var (unit, cost) = plan.Prices[r.CustomerPriceRuleId];
+                _db.CustomerPriceRules.Add(new CustomerPriceRule
+                {
+                    CustomerId      = r.CustomerId,
+                    PriceListId     = list.PriceListId,
+                    ServiceId       = r.ServiceId,
+                    PortId          = r.PortId,
+                    DestinationId   = r.DestinationId,
+                    TahteeqPortId   = r.TahteeqPortId,
+                    ContainerTypeId = r.ContainerTypeId,
+                    TripTypeId      = r.TripTypeId,
+                    UnitPrice       = unit,
+                    CostPrice       = cost,
+                    TaxRateId       = r.TaxRateId,
+                    ValidFrom       = eff,
+                    ValidTo         = r.ValidTo,
+                    Priority        = r.Priority,
+                    IsActive        = true,
+                    Notes           = r.Notes,
+                    CreatedBy       = uid
+                });
+            }
+
+            /* إغلاق القديمة عشية الزيادة — بعد نسخ قواعدها، وتبقى للقراءة والتاريخ */
+            src.ValidTo = eff.AddDays(-1);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            return Ok(new
+            {
+                id = list.PriceListId,
+                message = $"✅ طُبّقت الزيادة: أُنشئت قائمة «{name}» سارية من {eff:yyyy-MM-dd} " +
+                          $"بعدد {plan.Rules.Count} قاعدة، وأُغلقت قائمة «{src.NameAr}» في {eff.AddDays(-1):yyyy-MM-dd}"
+            });
+        }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync(ct);
+            return BadRequest(new { message = "تعذّر حفظ القائمة الجديدة — قد يكون الكود مستخدمًا، جرّب كودًا آخر" });
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
     //  معاينة المطابقة — «لو العميل ده طلب الخدمة دي، هياخد سعر كام؟»
     // ══════════════════════════════════════════════════════════════
 

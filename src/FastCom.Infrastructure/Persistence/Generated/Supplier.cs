@@ -38,6 +38,13 @@ public partial class Supplier
 
     public int? PaymentTermId { get; set; }
 
+    /// <summary>الرصيد الافتتاحي (السابق) موقع الإشارة: موجب = مستحق للمورد (له عندنا)، سالب = دفعة مقدمة (عليه لنا).</summary>
+    [Column(TypeName = "decimal(18, 2)")]
+    public decimal OpeningBalance { get; set; }
+
+    /// <summary>تاريخ سريان الرصيد الافتتاحي («الرصيد كما في تاريخ»).</summary>
+    public DateOnly? OpeningBalanceDate { get; set; }
+
     public bool IsActive { get; set; }
 
     public bool IsDeleted { get; set; }

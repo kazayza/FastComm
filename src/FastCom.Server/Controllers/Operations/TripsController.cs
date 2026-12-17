@@ -502,7 +502,10 @@ public class TripsController : ControllerBase
         if (!await _db.TripOperations.AnyAsync(to => to.TripId == id && to.Status != "Cancelled", ct))
             return BadRequest(new { message = "اربط عملية واحدة على الأقل بالرحلة" });
 
-        var start = Dt(req?.ActualStartAt) ?? DateTime.UtcNow;
+        /* تاريخ البدء المؤكد من حوار التأكيد؛ وغيابه يرجع للمخطط لا للحظة الضغط */
+        var start = Dt(req?.ActualStartAt) ?? t.PlannedStartAt ?? DateTime.UtcNow;
+        if (start > DateTime.UtcNow.AddDays(1))
+            return BadRequest(new { message = "تاريخ بدء الرحلة في المستقبل — راجعه" });
         var odo = Dec(req?.StartOdometer);
 
         // 🔴 Atomicity: تحريك الرحلة + تحديث حالة العمليات في معاملة واحدة
@@ -545,7 +548,13 @@ public class TripsController : ControllerBase
             return BadRequest(new { message = $"حالة الرحلة «{t.Status}» لا تسمح بالإنهاء" });
             }
 
+        /* تاريخ الإنهاء المؤكد من حوار التأكيد؛ وغيابه الآن */
         var end = Dt(req?.ActualEndAt) ?? DateTime.UtcNow;
+        if (end > DateTime.UtcNow.AddDays(1))
+            return BadRequest(new { message = "تاريخ إنهاء الرحلة في المستقبل — راجعه" });
+        /* إنهاء بلا بدء مسجل: البدء هو المخطط (أو الإنهاء نفسه) حتى يؤرخ
+           النولون في الكشوف بتاريخ الرحلة لا بتاريخ الإنهاء وحده */
+        t.ActualStartAt ??= t.PlannedStartAt ?? end;
         var odo = Dec(req?.EndOdometer);
 
         // CK_Trips_Dates / CK_Trips_Odometer

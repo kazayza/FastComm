@@ -163,6 +163,7 @@ public class OperationsController : ControllerBase
         decimal RevenueNet, decimal RevenueTax, decimal ActualCost, DateTime CreatedAt,
         decimal BillableRevenue,
         long? StartTripId, string? StartTripNumber, string? StartTripDriverName, string? StartTripVehiclePlate,
+        DateTime? StartTripPlannedStartAt,
         long? CompleteTripId, string? CompleteTripNumber, string? CompleteTripDriverName, string? CompleteTripVehiclePlate,
         bool CanCloseOp);
 
@@ -213,6 +214,14 @@ _db.TripOperations.Count(to => to.OperationId == o.OperationId && to.Status != "
                                  && (to.Trip.Status == "Planned" || to.Trip.Status == "Assigned"))
                     .OrderBy(to => to.Trip.PlannedStartAt ?? DateTime.MaxValue).ThenBy(to => to.TripId)
                     .Select(to => to.Trip.Vehicle != null ? to.Trip.Vehicle.PlateNumber : null).FirstOrDefault(),
+                /* تاريخ بدء الرحلة المخطط — بدونه كان حوار تأكيد البدء يفتح
+                   بتاريخ اليوم فيُختم البدء الفعلي بيوم الضغط (يوم إضافة
+                   السلفة غالبًا) بدل تاريخ الرحلة */
+                _db.TripOperations
+                    .Where(to => to.OperationId == o.OperationId && to.Status != "Cancelled"
+                                 && (to.Trip.Status == "Planned" || to.Trip.Status == "Assigned"))
+                    .OrderBy(to => to.Trip.PlannedStartAt ?? DateTime.MaxValue).ThenBy(to => to.TripId)
+                    .Select(to => to.Trip.PlannedStartAt).FirstOrDefault(),
                 _db.TripOperations
                     .Where(to => to.OperationId == o.OperationId && to.Status != "Cancelled"
                                  && to.Trip.Status == "Started")

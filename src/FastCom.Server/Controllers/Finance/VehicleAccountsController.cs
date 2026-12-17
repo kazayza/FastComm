@@ -10,8 +10,8 @@ namespace FastCom.Server.Controllers.Finance;
 
 /// <summary>
 /// كشف حساب العربية — زي ملف الإكسيل بالظبط.
-/// <para>اختار عربية + شهر → رصيد مُرحّل ← نولون النقله (أجرة السائق = مستحق له) − عهدة − مصاريف طريق − دفعات ← رصيد آخر الشهر.</para>
-/// <para>الرصيد المرحّل بيتجمع من كل الحركات من أول ما العربية اتسجلت لحد أول الشهر —
+/// <para>اختار عربية + فترة (من/إلى) → رصيد مُرحّل ← نولون النقله (أجرة السائق = مستحق له) − عهدة − مصاريف طريق − دفعات ← رصيد آخر الشهر.</para>
+/// <para>الرصيد المرحّل بيتجمع من كل الحركات من أول ما العربية اتسجلت لحد أول الفترة —
 /// مافيش جدول ترحيل، يعني مستحيل يغلط أو يتنسي.</para>
 /// </summary>
 [ApiController]
@@ -183,51 +183,76 @@ public class VehicleAccountsController : ControllerBase
 
         var start = (from ?? new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1)).Date;
         var end   = (to ?? start.AddMonths(1)).Date;
-        if (end <= start) end = start.AddMonths(1);
+        if (end <= start) end = start.AddDays(1);   /* فترة يوم واحد أو نهاية خاطئة */
 
-        /* ── الرصيد المرحّل: كل الحركات من الأول لحد أول الشهر ── */
+        /* ── الرصيد المرحّل: كل الحركات من الأول لحد أول الفترة ── */
         var opening = await CalcBalanceAsync(vehicleId, DateTime.MinValue, start, ct);
 
         /* ── الرحلات: النولون المتفق عليه + العهد مقسومة حسب النوع (#36) ── */
         /* النولون يُعترف به من بدء الرحلة (السائق أخذ الطريق) لا من إنهائها فقط —
-           فهو مستحق السائق الذي تُخصم منه السلف أثناء الرحلة نفسها */
+           فهو مستحق السائق الذي تُخصم منه السلف أثناء الرحلة نفسها.
+           تاريخ سطر النولون = تاريخ الرحلة المُدخل (المخطط) عند وجوده،
+           فإن غاب فالبدء الفعلي، فإن غاب فالإنهاء — مستقل تمامًا عن
+           تاريخ السلفة وتاريخ التسجيل. (رحلات قديمة خُتم بدؤها الفعلي
+           بيوم الضغط/إضافة السلفة، فالمخطط هو الصحيح المعروض.) */
         var trips = await _db.Trips.AsNoTracking()
             .Where(t => !t.IsDeleted && t.VehicleId == vehicleId &&
                         (t.ActualStartAt ?? t.ActualEndAt) != null &&
-                        (t.ActualStartAt ?? t.ActualEndAt) >= start && (t.ActualStartAt ?? t.ActualEndAt) < end)
-            .OrderBy(t => t.ActualStartAt ?? t.ActualEndAt)
+                        (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt) >= start &&
+                        (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt) < end)
+            .OrderBy(t => t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt)
             .Select(t => new
             {
-                Date = (t.ActualStartAt ?? t.ActualEndAt)!.Value,
+                Date = (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt)!.Value,
                 t.TripNumber,
                 Freight = (decimal?)(t.FreightAmount ?? 0m),
-                CustodyFreight = _db.DriverCustodies
-                    .Where(c => !c.IsDeleted && c.TripId == t.TripId && c.OwnerType == "Driver"
-                                && c.AllocationType == "Freight")
-                    .Sum(c => (decimal?)c.AmountIssued),
-                CustodyFreightReturned = _db.DriverCustodies
-                    .Where(c => !c.IsDeleted && c.TripId == t.TripId && c.OwnerType == "Driver"
-                                && c.AllocationType == "Freight")
-                    .Sum(c => (decimal?)c.AmountReturned),
-                CustodyRoad = _db.DriverCustodies
-                    .Where(c => !c.IsDeleted && c.TripId == t.TripId && c.OwnerType == "Driver"
-                                && c.AllocationType != "Freight")
-                    .Sum(c => (decimal?)c.AmountIssued),
-                CustodyRoadReturned = _db.DriverCustodies
-                    .Where(c => !c.IsDeleted && c.TripId == t.TripId && c.OwnerType == "Driver"
-                                && c.AllocationType != "Freight")
-                    .Sum(c => (decimal?)c.AmountReturned),
-                /* سلف نولون دفعها موظف تشغيل من عهدته العامة على الرحلة دي */
-                OpsAdvance = _db.Expenses
-                    .Where(e => !e.IsDeleted && e.TripId == t.TripId && e.CustodyId != null
-                                && e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled")
-                    .Sum(e => (decimal?)e.Amount),
                 BookingNumber = _db.TripOperations
                     .Where(x => x.TripId == t.TripId && x.Operation != null && x.Operation.Booking != null)
                     .Select(x => x.Operation!.Booking!.BookingNumber)
                     .FirstOrDefault(),
                 Dest   = t.Destination != null ? t.Destination.NameAr : null,
                 Driver = t.Driver != null ? t.Driver.FullName : null
+            })
+            .ToListAsync(ct);
+
+        /* ── سلف عهد السائق: سطر لكل عهدة بتاريخ تسجيلها (CustodyDate)
+           لا مجمعة بتاريخ الرحلة — فالسلفة مال خرج في يومه ── */
+        var custodies = await _db.DriverCustodies.AsNoTracking()
+            .Where(c => !c.IsDeleted && c.OwnerType == "Driver" &&
+                        c.Trip != null && !c.Trip.IsDeleted && c.Trip.VehicleId == vehicleId &&
+                        c.CustodyDate >= start && c.CustodyDate < end)
+            .OrderBy(c => c.CustodyDate)
+            .Select(c => new
+            {
+                c.CustodyDate, c.CustodyNumber, c.AllocationType,
+                Net = c.AmountIssued - c.AmountReturned,
+                TripNumber = c.Trip!.TripNumber,
+                BookingNumber = _db.TripOperations
+                    .Where(x => x.TripId == c.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingNumber)
+                    .FirstOrDefault(),
+                Dest   = c.Trip.Destination != null ? c.Trip.Destination.NameAr : null,
+                Driver = c.Trip.Driver != null ? c.Trip.Driver.FullName : null
+            })
+            .ToListAsync(ct);
+
+        /* ── سلف نولون من عهد تشغيل: سطر لكل مصروف بتاريخه ── */
+        var opsAdvances = await _db.Expenses.AsNoTracking()
+            .Where(e => !e.IsDeleted && e.CustodyId != null &&
+                        e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled" &&
+                        e.Trip != null && !e.Trip.IsDeleted && e.Trip.VehicleId == vehicleId &&
+                        e.ExpenseDate >= start && e.ExpenseDate < end)
+            .OrderBy(e => e.ExpenseDate)
+            .Select(e => new
+            {
+                e.ExpenseDate, e.ExpenseNumber, e.Amount,
+                TripNumber = e.Trip!.TripNumber,
+                BookingNumber = _db.TripOperations
+                    .Where(x => x.TripId == e.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingNumber)
+                    .FirstOrDefault(),
+                Dest   = e.Trip.Destination != null ? e.Trip.Destination.NameAr : null,
+                Driver = e.Trip.Driver != null ? e.Trip.Driver.FullName : null
             })
             .ToListAsync(ct);
 
@@ -269,21 +294,30 @@ public class VehicleAccountsController : ControllerBase
 
         foreach (var t in trips)
         {
-            /* 🔴 النولون بيتحسب **كامل دايمًا**، والسلف بتتخصم بقيمتها الفعلية —
-               القاعدة القديمة (#36) كانت بتخفي النولون كله عند وجود أي سلفة،
-               فسلفة جزئية كانت بتمسح باقي مستحق السائق من الحساب للأبد.
-               خصم العهدة هنا **صافي الردود**: اللي رجع للخزينة مش مدفوع للسائق. */
+            /* 🔴 النولون بيتحسب **كامل دايمًا** بتاريخ الرحلة المُدخل،
+               والسلف بتتخصم بسطورها المستقلة بتواريخها. */
             if (t.Freight is > 0)
                 lines.Add(new StmtLine(t.Date, "Freight", t.TripNumber, "نولون النقله (أجرة السائق)", t.Freight.Value, 0, 0, t.BookingNumber, Dest: t.Dest, Driver: t.Driver));
-            var cfNet = (t.CustodyFreight ?? 0) - (t.CustodyFreightReturned ?? 0);
-            if (cfNet > 0)
-                lines.Add(new StmtLine(t.Date, "CustodyFreight", t.TripNumber, "نولون نقلة (من عهدة السائق)", 0, cfNet, 0, t.BookingNumber, Dest: t.Dest, Driver: t.Driver));
-            var crNet = (t.CustodyRoad ?? 0) - (t.CustodyRoadReturned ?? 0);
-            if (crNet > 0)
-                lines.Add(new StmtLine(t.Date, "CustodyRoad", t.TripNumber, "مصاريف طريق (من عهدة السائق)", 0, crNet, 0, t.BookingNumber, Dest: t.Dest, Driver: t.Driver));
-            if (t.OpsAdvance is > 0)
-                lines.Add(new StmtLine(t.Date, "OpsAdvance", t.TripNumber, "نولون نقلة (من عهدة تشغيل)", 0, t.OpsAdvance.Value, 0, t.BookingNumber, Dest: t.Dest, Driver: t.Driver));
         }
+
+        foreach (var c in custodies)
+        {
+            /* خصم العهدة **صافي الردود**: اللي رجع للخزينة مش مدفوع للسائق */
+            if (c.Net == 0) continue;
+            var isFreight = c.AllocationType == "Freight";
+            lines.Add(new StmtLine(c.CustodyDate,
+                isFreight ? "CustodyFreight" : "CustodyRoad",
+                c.CustodyNumber,
+                (isFreight ? "سلفة نولون (من عهدة السائق)" : "مصاريف طريق (من عهدة السائق)") + $" — رحلة {c.TripNumber}",
+                c.Net < 0 ? -c.Net : 0, c.Net > 0 ? c.Net : 0, 0,
+                c.BookingNumber, Dest: c.Dest, Driver: c.Driver));
+        }
+
+        foreach (var a in opsAdvances)
+            if (a.Amount > 0)
+                lines.Add(new StmtLine(a.ExpenseDate, "OpsAdvance", a.ExpenseNumber,
+                    $"سلفة نولون (من عهدة تشغيل) — رحلة {a.TripNumber}", 0, a.Amount, 0,
+                    a.BookingNumber, Dest: a.Dest, Driver: a.Driver));
 
         foreach (var e in expenses)
             lines.Add(new StmtLine(e.ExpenseDate, "Expense", e.ExpenseNumber,
@@ -593,22 +627,21 @@ public class VehicleAccountsController : ControllerBase
         var freight = await _db.Trips.AsNoTracking()
             .Where(t => !t.IsDeleted && t.VehicleId == vehicleId &&
                         (t.ActualStartAt ?? t.ActualEndAt) != null &&
-                        (t.ActualStartAt ?? t.ActualEndAt) >= from && (t.ActualStartAt ?? t.ActualEndAt) < to)
+                        (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt) >= from &&
+                        (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt) < to)
             .SumAsync(t => t.FreightAmount, ct) ?? 0;
 
         var custody = await _db.DriverCustodies.AsNoTracking()
             .Where(c => !c.IsDeleted && c.OwnerType == "Driver" &&
-                        c.Trip != null && c.Trip.VehicleId == vehicleId &&
-                        (c.Trip.ActualStartAt ?? c.Trip.ActualEndAt) != null &&
-                        (c.Trip.ActualStartAt ?? c.Trip.ActualEndAt) >= from && (c.Trip.ActualStartAt ?? c.Trip.ActualEndAt) < to)
+                        c.Trip != null && !c.Trip.IsDeleted && c.Trip.VehicleId == vehicleId &&
+                        c.CustodyDate >= from && c.CustodyDate < to)
             .SumAsync(c => (decimal?)(c.AmountIssued - c.AmountReturned), ct) ?? 0;
 
         var opsAdvances = await _db.Expenses.AsNoTracking()
             .Where(e => !e.IsDeleted && e.CustodyId != null &&
                         e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled" &&
-                        e.Trip != null && e.Trip.VehicleId == vehicleId &&
-                        (e.Trip.ActualStartAt ?? e.Trip.ActualEndAt) != null &&
-                        (e.Trip.ActualStartAt ?? e.Trip.ActualEndAt) >= from && (e.Trip.ActualStartAt ?? e.Trip.ActualEndAt) < to)
+                        e.Trip != null && !e.Trip.IsDeleted && e.Trip.VehicleId == vehicleId &&
+                        e.ExpenseDate >= from && e.ExpenseDate < to)
             .SumAsync(e => (decimal?)e.Amount, ct) ?? 0;
 
         var expenses = await _db.Expenses.AsNoTracking()

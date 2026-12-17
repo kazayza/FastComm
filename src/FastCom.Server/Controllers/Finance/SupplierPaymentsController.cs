@@ -67,9 +67,11 @@ public class SupplierPaymentsController : ControllerBase
         string? ChequeNumber, string? ChequeDate, string? BankAccount,
         string Status, string? Notes, List<AllocDto> Allocations);
 
+    /* OnAccount = دفعة تحت الحساب: تُوزع على الفواتير المفتوحة بقدرها
+       والباقي يبقى غير موزع يخصم من الختامي الكلي في كشف المورد */
     public record CreateReq(int SupplierId, int BranchId, string? PaymentDate,
         int PaymentMethodId, decimal Amount, string? ChequeNumber, string? ChequeDate,
-        string? BankAccount, string? Notes);
+        string? BankAccount, string? Notes, bool OnAccount = false);
 
     /* ═══════════════ LIST ═══════════════ */
 
@@ -189,11 +191,11 @@ public class SupplierPaymentsController : ControllerBase
             .OrderBy(i => i.InvoiceDate).ThenBy(i => i.SupplierInvoiceId)
             .ToListAsync(ct);
 
-        if (open.Count == 0)
-            return BadRequest(new { message = "مافيش فواتير مفتوحة على المورد ده — اعتمد فاتورة الأول" });
+        if (open.Count == 0 && !req.OnAccount)
+            return BadRequest(new { message = "مافيش فواتير مفتوحة على المورد ده — اعتمد فاتورة الأول أو سجّلها دفعة تحت الحساب" });
 
         var openTotal = open.Sum(i => i.GrandTotal - i.PaidAmount);
-        if (req.Amount > openTotal)
+        if (req.Amount > openTotal && !req.OnAccount)
             return BadRequest(new
             {
                 message = $"المبلغ أكبر من المتاح. المفتوح على المورد: {openTotal:N2}"
@@ -228,7 +230,7 @@ public class SupplierPaymentsController : ControllerBase
             ChequeDate            = ParseDate(req.ChequeDate),
             BankAccount           = B(req.BankAccount),
             Status                = "Posted",
-            Notes                 = B(req.Notes),
+            Notes                 = B(req.Notes) ?? (req.OnAccount ? "دفعة تحت الحساب" : null),
             IsDeleted             = false,
             CreatedAt             = DateTime.UtcNow,
             CreatedBy             = UserId()
@@ -278,9 +280,12 @@ public class SupplierPaymentsController : ControllerBase
             return BadRequest(new { message = "فشل الحفظ: " + ex.Message });
         }
 
+        var unallocated = req.Amount - allocs.Sum(a => a.AllocatedAmount);
         return Ok(new
         {
-            message = $"✅ اتسجلت الدفعة {number} على {allocs.Count} فاتورة",
+            message = unallocated > 0
+                ? $"✅ اتسجلت الدفعة {number} — اتوزع منها {req.Amount - unallocated:N2} على {allocs.Count} فاتورة، وبقي {unallocated:N2} تحت الحساب يخصم من رصيد المورد الكلي"
+                : $"✅ اتسجلت الدفعة {number} على {allocs.Count} فاتورة",
             id      = pay.SupplierPaymentId
         });
     }

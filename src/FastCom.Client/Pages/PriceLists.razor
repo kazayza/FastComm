@@ -86,7 +86,7 @@
    BODY — عمودان: قوائم الأسعار يمين · قواعد التسعير شمال
 ═══════════════════════════════════════════ *@
 <div class="doc-body">
-    @if (!string.IsNullOrEmpty(_msg) && !_listOpen && !_ruleOpen)
+    @if (!string.IsNullOrEmpty(_msg) && !_listOpen && !_ruleOpen && !_incOpen)
     {
         <div class="pxl-banner @(_ok ? "ok" : "err")">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -204,6 +204,13 @@
                                     }
                                 </div>
                             </div>
+                            @if (CanEdit)
+                            {
+                                <button type="button" class="pxl-btn pxl-inc-btn" @onclick="OpenIncrease">
+                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M3 17l6-6 4 4 8-8" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 7h7v7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                    زيادة بنسبة
+                                </button>
+                            }
                             @if (CanCreate)
                             {
                                 <button type="button" class="pxl-btn pxl-btn-primary" @onclick="NewRule">
@@ -513,6 +520,157 @@
     </div>
 }
 
+
+@* ═══════════════════════════════════════════
+   زيادة بنسبة — إغلاق القائمة وفتح قائمة جديدة من تاريخ الزيادة
+═══════════════════════════════════════════ *@
+@if (_incOpen && CanEdit && _sel is not null)
+{
+    <div class="pxl-backdrop" @onclick="() => _incOpen = false">
+        <div class="pxl-modal" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+            <div class="pxl-modal-head">
+                <div>
+                    <div class="pxl-modal-title">زيادة بنسبة — @_selName</div>
+                    <div class="pxl-modal-sub">تُغلق هذه القائمة عشية تاريخ الزيادة، وتُفتح قائمة جديدة سارية من تاريخ الزيادة نفسه بالأسعار المعدّلة. الفواتير والعمليات القائمة لا تتغير.</div>
+                </div>
+                <button type="button" class="pxl-modal-x" @onclick="() => _incOpen = false" aria-label="إغلاق">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M18 6L6 18M6 6l12 12" stroke-linecap="round"/></svg>
+                </button>
+            </div>
+
+            <div class="pxl-modal-body">
+                <div class="pxl-form">
+                    <div class="pxl-field">
+                        <label class="pxl-label">نسبة الزيادة % <span class="pxl-req">*</span></label>
+                        <input type="number" step="0.01" class="pxl-input" value="@_incPercent"
+                               @onchange="e => { _incPercent = DecN(e.Value); InvalidateIncPreview(); }"
+                               placeholder="مثال: 10" />
+                        <span class="pxl-hint">نسبة واحدة على الكل — والسالبة تعني تخفيضًا</span>
+                    </div>
+                    <div class="pxl-field">
+                        <label class="pxl-label">تاريخ الزيادة <span class="pxl-req">*</span></label>
+                        <input type="date" class="pxl-input" value="@_incDate"
+                               @onchange="e => { _incDate = e.Value?.ToString() ?? string.Empty; InvalidateIncPreview(); }" />
+                        <span class="pxl-hint">القائمة الجديدة تسري من هذا التاريخ</span>
+                    </div>
+                    <div class="pxl-field">
+                        <label class="pxl-label">كود القائمة الجديدة <span class="pxl-req">*</span></label>
+                        <input type="text" class="pxl-input" value="@_incCode"
+                               @onchange="e => { _incCode = e.Value?.ToString() ?? string.Empty; _incCodeTouched = true; }" />
+                    </div>
+                    <div class="pxl-field">
+                        <label class="pxl-label">اسم القائمة الجديدة <span class="pxl-req">*</span></label>
+                        <input type="text" class="pxl-input" value="@_incName"
+                               @onchange="e => { _incName = e.Value?.ToString() ?? string.Empty; _incNameTouched = true; }" />
+                    </div>
+                    <div class="pxl-field pxl-field-wide">
+                        <label class="pxl-switch">
+                            <input type="checkbox" checked="@_incIncludeCost"
+                                   @onchange="e => { _incIncludeCost = e.Value is true; InvalidateIncPreview(); }" />
+                            <span class="pxl-switch-box" aria-hidden="true"></span>
+                            <span class="pxl-switch-txt">زيادة سعر التكلفة أيضًا <small>بنفس النسبة — أوقفها إن أردت بقاء التكلفة كما هي</small></span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="pxl-inc-bar">
+                    <button type="button" class="pxl-btn pxl-inc-btn" @onclick="PreviewIncreaseAsync" disabled="@_incBusy">
+                        @(_incBusy ? "جاري التحميل..." : "معاينة الزيادة")
+                    </button>
+                    @if (_incPreview is not null)
+                    {
+                        <span class="pxl-inc-count">
+                            @_incPreview.RuleCount قاعدة ستُنسخ إلى القائمة الجديدة ·
+                            تُغلق «@_incPreview.SourceName» في @_incPreview.ClosingDate
+                            وتسري الجديدة من @_incPreview.EffectiveDate
+                        </span>
+                    }
+                </div>
+
+                @if (_incPreview is not null && _incPreview.ExcludedCount > 0)
+                {
+                    <div class="pxl-inc-note">
+                        تنبيه: @_incPreview.ExcludedCount قاعدة في القائمة القديمة لن تُنسخ
+                        (منتهية أو موقوفة أو تبدأ بعد تاريخ الزيادة) وستبقى فيها تاريخًا كما هي.
+                    </div>
+                }
+
+                @if (_incPreview is not null)
+                {
+                    var showCost = _incPreview.Rows.Any(r => r.OldCostPrice is not null);
+                    <div class="pxl-inc-table-wrap">
+                        <table class="pxl-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col" class="td-start">العميل</th>
+                                    <th scope="col" class="td-start">الخدمة</th>
+                                    <th scope="col" class="td-start">الأبعاد</th>
+                                    <th scope="col">سعر البيع الحالي</th>
+                                    <th scope="col">سعر البيع الجديد</th>
+                                    @if (showCost)
+                                    {
+                                        <th scope="col">التكلفة الحالية</th>
+                                        <th scope="col">التكلفة الجديدة</th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var r in _incPreview.Rows)
+                                {
+                                    <tr>
+                                        <td class="td-start"><strong>@r.CustomerName</strong></td>
+                                        <td class="td-start"><span class="pxl-svc">@r.ServiceName</span></td>
+                                        <td class="td-start pxl-dims">@r.Dims</td>
+                                        <td class="pxl-money pxl-muted">@Money(r.OldUnitPrice)<small> ج.م</small></td>
+                                        <td>
+                                            <input type="number" min="0" step="0.01" class="pxl-input pxl-inc-num"
+                                                   value="@r.NewUnitPrice" aria-label="سعر البيع الجديد"
+                                                   @onchange="e => { if (DecN(e.Value) is decimal v && v >= 0) r.NewUnitPrice = v; }" />
+                                        </td>
+                                        @if (showCost)
+                                        {
+                                            <td class="pxl-money pxl-muted">@(r.OldCostPrice is null ? "—" : Money(r.OldCostPrice.Value) + " ج.م")</td>
+                                            <td>
+                                                @if (r.NewCostPrice is not null)
+                                                {
+                                                    <input type="number" min="0" step="0.01" class="pxl-input pxl-inc-num"
+                                                           value="@r.NewCostPrice" aria-label="التكلفة الجديدة"
+                                                           @onchange="e => { if (DecN(e.Value) is decimal v && v >= 0) r.NewCostPrice = v; }" />
+                                                }
+                                                else
+                                                {
+                                                    <span class="pxl-muted">—</span>
+                                                }
+                                            </td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="pxl-inc-hint">الأسعار الجديدة مقربة لأقرب عشرة لأعلى، وأي سعر في الجدول قابل للتعديل يدويًا قبل الاعتماد — المنفّذ هو ما تراه هنا تمامًا.</p>
+                }
+                else
+                {
+                    <p class="pxl-inc-hint">أدخل النسبة والتاريخ ثم اضغط «معاينة الزيادة» لمراجعة كل قاعدة قبل الاعتماد. لن يتغير أي سعر قبل اعتمادك.</p>
+                }
+            </div>
+
+            <div class="pxl-modal-foot">
+                @if (!string.IsNullOrEmpty(_msg))
+                {
+                    <span class="pxl-foot-msg @(_ok ? "ok" : "err")">@_msg</span>
+                }
+                <span class="pxl-foot-spacer"></span>
+                <button type="button" class="pxl-btn" @onclick="() => _incOpen = false">إلغاء</button>
+                <button type="button" class="pxl-btn pxl-btn-primary" @onclick="ApplyIncreaseAsync"
+                        disabled="@(_incPreview is null || _incBusy)">
+                    @(_incBusy ? "جاري التنفيذ..." : "اعتماد الزيادة")
+                </button>
+            </div>
+        </div>
+    </div>
+}
 
 @* ═══════════════════════════════════════════
    ⚡ GLOW FAB — التزام كامل بالـ Markup لـ app.css ومحاذاة RTL والـ z-index
@@ -1378,6 +1536,38 @@
         from { background-position: 0% 0; }
         to   { background-position: -200% 0; }
     }
+
+    /* ── زيادة بنسبة ────────────────────────────────────────────── */
+    .pxl-inc-btn {
+        border-color: rgba(255, 128, 21, .55); color: #C25E08;
+        background: rgba(255, 128, 21, .08);
+    }
+    .pxl-inc-btn:hover:not(:disabled) {
+        background: rgba(255, 128, 21, .16); border-color: #FF8015; color: #A34E05;
+    }
+
+    .pxl-inc-bar {
+        display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+        margin: 16px 0 2px;
+    }
+    .pxl-inc-count { font-size: 12px; font-weight: 800; color: #33475B; line-height: 1.7; }
+
+    .pxl-inc-note {
+        margin-top: 12px; padding: 10px 12px;
+        border: 1px solid rgba(232, 163, 23, .4);
+        border-inline-start: 3px solid #E8A317;
+        background: rgba(232, 163, 23, .08);
+        border-radius: 10px;
+        font-size: 11.5px; line-height: 1.75; color: #7A5510; font-weight: 700;
+    }
+
+    .pxl-inc-table-wrap {
+        overflow-x: auto; margin-top: 12px;
+        border: 1px solid #E3E9F0; border-radius: 11px;
+    }
+    .pxl-inc-table-wrap .pxl-table { min-width: 660px; }
+    .pxl-inc-num { width: 112px; padding: 6px 8px; text-align: center; margin-inline: auto; }
+    .pxl-inc-hint { font-size: 11.5px; color: #8595A8; margin: 12px 0 0; line-height: 1.75; }
 </style>
 
 @code {
@@ -1404,6 +1594,15 @@
     private bool _fabOpen;
     private bool _triedSave;
     private bool _loading;
+
+    /* ── زيادة بنسبة ── */
+    private bool _incOpen, _incBusy;
+    private decimal? _incPercent;
+    private string _incDate = "";
+    private bool _incIncludeCost = true;
+    private string _incCode = "", _incName = "";
+    private bool _incCodeTouched, _incNameTouched;
+    private IncPreview? _incPreview;
 
     public class Opt { public int Id { get; set; } public string Label { get; set; } = ""; }
     public class TaxOpt { public int Id { get; set; } public string Label { get; set; } = ""; }
@@ -1477,6 +1676,30 @@
         public int Priority { get; set; } = 100;
         public bool IsActive { get; set; } = true;
         public string? Notes { get; set; }
+    }
+
+    public class IncPreview
+    {
+        public string SourceName { get; set; } = "";
+        public string EffectiveDate { get; set; } = "";
+        public string ClosingDate { get; set; } = "";
+        public string SuggestedCode { get; set; } = "";
+        public string SuggestedName { get; set; } = "";
+        public int RuleCount { get; set; }
+        public int ExcludedCount { get; set; }
+        public List<IncRow> Rows { get; set; } = new();
+    }
+
+    public class IncRow
+    {
+        public long RuleId { get; set; }
+        public string CustomerName { get; set; } = "";
+        public string ServiceName { get; set; } = "";
+        public string Dims { get; set; } = "";
+        public decimal OldUnitPrice { get; set; }
+        public decimal NewUnitPrice { get; set; }
+        public decimal? OldCostPrice { get; set; }
+        public decimal? NewCostPrice { get; set; }
     }
 
     protected override async Task OnInitializedAsync()
@@ -1665,6 +1888,103 @@
         catch (Exception ex) { _ok = false; _msg = "فشل الحذف: " + ex.Message; }
     }
 
+    /* ── زيادة بنسبة ── */
+
+    private void OpenIncrease()
+    {
+        _fabOpen = false;
+        _incPercent = null;
+        _incDate = DateTime.Now.ToString("yyyy-MM-dd");
+        _incIncludeCost = true;
+        var cur = _lists.FirstOrDefault(x => x.PriceListId == _sel);
+        _incCode = cur is null ? "" : cur.PriceListCode + "-" + DateTime.Now.ToString("yyMM");
+        _incName = cur is null ? "" : $"{cur.NameAr} — من {_incDate}";
+        _incCodeTouched = _incNameTouched = false;
+        _incPreview = null;
+        _msg = null;
+        _incOpen = true;
+    }
+
+    /* أي تغيير في النسبة أو التاريخ أو شمول التكلفة يبطل المعاينة —
+       الاعتماد لا يعمل إلا على أرقام رآها المستخدم بعينه */
+    private void InvalidateIncPreview() => _incPreview = null;
+
+    private object IncPayload() => new
+    {
+        percent = _incPercent ?? 0,
+        effectiveDate = _incDate,
+        includeCost = _incIncludeCost,
+        newCode = _incCode.Trim(),
+        newName = _incName.Trim(),
+        /* كل أسعار المعاينة كما هي بعد أي تعديل يدوي — المنفّذ يطابق المعروض */
+        overrides = _incPreview?.Rows.Select(r => new
+        {
+            ruleId = r.RuleId, newUnitPrice = r.NewUnitPrice, newCostPrice = r.NewCostPrice
+        }).ToList()
+    };
+
+    private async Task PreviewIncreaseAsync()
+    {
+        if (_incBusy || _sel is null) return;
+        if (_incPercent is null || _incPercent == 0) { _ok = false; _msg = "أدخل نسبة الزيادة أولًا"; return; }
+        if (string.IsNullOrWhiteSpace(_incDate)) { _ok = false; _msg = "حدد تاريخ الزيادة"; return; }
+
+        _incBusy = true; _msg = null;
+        try
+        {
+            var res = await Http.PostAsJsonAsync($"api/master/pricelists/{_sel}/increase-preview", IncPayload());
+            if (!res.IsSuccessStatusCode)
+            {
+                _incPreview = null;
+                _ok = false; _msg = await MsgOf(res);
+                return;
+            }
+            _incPreview = await res.Content.ReadFromJsonAsync<IncPreview>();
+            if (_incPreview is not null)
+            {
+                if (!_incCodeTouched) _incCode = _incPreview.SuggestedCode;
+                if (!_incNameTouched) _incName = _incPreview.SuggestedName;
+            }
+        }
+        catch (Exception ex) { _ok = false; _msg = "فشل تحميل المعاينة: " + ex.Message; }
+        finally { _incBusy = false; }
+    }
+
+    private async Task ApplyIncreaseAsync()
+    {
+        if (_incBusy || _sel is null || _incPreview is null) return;
+        if (string.IsNullOrWhiteSpace(_incCode)) { _ok = false; _msg = "كود القائمة الجديدة مطلوب"; return; }
+        if (string.IsNullOrWhiteSpace(_incName)) { _ok = false; _msg = "اسم القائمة الجديدة مطلوب"; return; }
+
+        _incBusy = true; _msg = null;
+        try
+        {
+            var res = await Http.PostAsJsonAsync($"api/master/pricelists/{_sel}/increase-apply", IncPayload());
+            var body = await res.Content.ReadAsStringAsync();
+            int? newId = null;
+            try
+            {
+                var d = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(body);
+                _msg = d.TryGetProperty("message", out var m) ? m.GetString() : null;
+                if (d.TryGetProperty("id", out var i) && i.TryGetInt32(out var v)) newId = v;
+            }
+            catch { /* الرسالة الاحتياطية أسفل */ }
+            _msg ??= res.IsSuccessStatusCode ? "تمت العملية بنجاح" : "حصل خطأ غير متوقع";
+            _ok = res.IsSuccessStatusCode;
+            Snackbar.Add(_msg, res.IsSuccessStatusCode ? Severity.Success : Severity.Error);
+            if (res.IsSuccessStatusCode)
+            {
+                _incOpen = false;
+                _incPreview = null;
+                await LoadListsAsync();
+                var nl = _lists.FirstOrDefault(x => x.PriceListId == newId);
+                if (nl is not null) await SelectList(nl);
+            }
+        }
+        catch (Exception ex) { _ok = false; _msg = "فشل تطبيق الزيادة: " + ex.Message; }
+        finally { _incBusy = false; }
+    }
+
     /* ── Helpers ── */
 
     private static bool IsLive(Lst l)
@@ -1687,6 +2007,7 @@
     private static int? Nul(object? v) => int.TryParse(v?.ToString(), out var n) && n > 0 ? n : null;
     private static long Lng(object? v) => long.TryParse(v?.ToString(), out var n) && n > 0 ? n : 0;
     private static decimal Dec(object? v) => decimal.TryParse(v?.ToString(), out var n) && n >= 0 ? n : 0m;
+    private static decimal? DecN(object? v) => decimal.TryParse(v?.ToString(), out var n) ? n : null;
     private static string Money(decimal v) => v.ToString("N2");
 
     private static async Task<string> MsgOf(HttpResponseMessage res)

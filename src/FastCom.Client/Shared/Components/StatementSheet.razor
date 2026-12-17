@@ -1,0 +1,769 @@
+@using Microsoft.AspNetCore.Components
+@inject NavigationManager Nav
+
+@* ═══════════════════════════════════════════════════════════════
+   مكوّن كشف الحساب المشترك (عميل/مورد) — التصميم المعتمد 2026-12-14.
+   ألوان الهيرو والشعار كما هي (fc-hero من app.css) — التغيير في
+   ترتيب محتوى الهيرو وبقية الصفحة فقط.
+   SupplierMode: الفواتير دائن (له) والمدفوعات مدين (عليه)،
+   والموجب = مستحق للمورد. العميل: العكس، والموجب = مستحق عليه.
+═══════════════════════════════════════════════════════════════ *@
+
+<div class="stmtx-hero-wrap fc-no-print">
+    <div class="fc-hero fc-hero-slim">
+        <div class="fc-hero-inner">
+            <div class="stmtx-hero-row">
+                <div class="stmtx-hero-title">
+                    <div class="stmtx-crumb">البيانات الأساسية · الشركاء والأطراف</div>
+                    <h1 class="fc-hero-title fc-hero-title-slim">@Title</h1>
+                    <span class="stmtx-hero-sub">@(PartyName is not null ? $"{PartyName} · {PartyCode}" : "البيان المالي المفصل وتراكم الأرصدة")</span>
+                </div>
+                <div class="stmtx-hero-side">
+                    @if (Stmt is not null)
+                    {
+                        <div class="stmtx-balance">
+                            <div class="stmtx-balance-label">الرصيد الحالي</div>
+                            <div class="stmtx-balance-value">@Money(Math.Abs(EffectiveClosing)) <small>ج.م</small></div>
+                            <div class="stmtx-balance-cap">@BalanceCaption</div>
+                        </div>
+                    }
+                    <div class="stmtx-hero-actions">
+                        @if (CanView)
+                        {
+                            <button type="button" class="stmtx-btn-print" @onclick="() => OnPrint.InvokeAsync()" title="طباعة كشف الحساب">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke-linecap="round" stroke-linejoin="round"/>
+                                    <rect x="6" y="14" width="12" height="8"/>
+                                </svg>
+                                طباعة الكشف
+                            </button>
+                            <button type="button" class="stmtx-btn-excel" @onclick="() => OnExcel.InvokeAsync()" title="تصدير كشف الحساب إكسيل">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                تصدير إكسيل
+                            </button>
+                        }
+                        <button type="button" class="stmtx-btn-back" @onclick="() => Nav.NavigateTo(BackUrl)">
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                            @BackLabel
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="stmtx-body">
+    @if (!CanView)
+    {
+        <div class="stmtx-state">
+            <div class="stmtx-state-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4" stroke-linecap="round"/></svg>
+            </div>
+            <h3>ليس لديك صلاحية</h3>
+            <p>عرض @Title يحتاج صلاحية @PermissionCode.</p>
+        </div>
+    }
+    else
+    {
+        <div class="stmtx-card fc-no-print">
+            <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>فترة الكشف</div>
+            <div class="stmtx-presets">
+                <button type="button" class="stmtx-preset @(_preset == "month" ? "active" : "")" @onclick='() => Preset("month")'>هذا الشهر</button>
+                <button type="button" class="stmtx-preset @(_preset == "last" ? "active" : "")" @onclick='() => Preset("last")'>الشهر الماضي</button>
+                <button type="button" class="stmtx-preset @(_preset == "all" ? "active" : "")" @onclick='() => Preset("all")'>الكل</button>
+            </div>
+            <div class="stmtx-date-row">
+                <div class="stmtx-field"><label>من تاريخ</label><input type="date" value="@_from" @onchange="e => _from = e.Value?.ToString()" /></div>
+                <div class="stmtx-field"><label>إلى تاريخ</label><input type="date" value="@_to" @onchange="e => _to = e.Value?.ToString()" /></div>
+                <button type="button" class="stmtx-btn-apply" @onclick="Apply">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6" stroke-linecap="round" stroke-linejoin="round"/><path d="M1 20v-6h6" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    عرض
+                </button>
+            </div>
+            <div class="stmtx-period-cap">الفترة المعروضة: <strong>@PeriodCaption</strong></div>
+        </div>
+
+        @if (Loading)
+        {
+            <div class="stmtx-card stmtx-msg">جارٍ تحميل كشف الحساب...</div>
+        }
+        else if (Stmt is null)
+        {
+            <div class="stmtx-card stmtx-msg">تعذّر تحميل كشف الحساب — أعد المحاولة بزر «عرض».</div>
+        }
+        else
+        {
+            <div class="stmtx-card stmtx-screen-only">
+                <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>ملخص الحساب</div>
+                <div class="stmtx-summary @(Stmt.Freight is not null ? "stmtx-summary-5" : "")">
+                    <div class="stmtx-sum"><div class="stmtx-sum-label">الرصيد المرحل</div><div class="stmtx-sum-value">@Money(Stmt.Opening) <small>ج.م</small></div></div>
+                    @if (SupplierMode)
+                    {
+                        <div class="stmtx-sum"><div class="stmtx-sum-label">فواتير المورد</div><div class="stmtx-sum-value stmtx-red">@Money(Stmt.TotalCredit) <small>ج.م</small></div></div>
+                        <div class="stmtx-sum"><div class="stmtx-sum-label">المسدد له</div><div class="stmtx-sum-value stmtx-green">@Money(Stmt.TotalDebit) <small>ج.م</small></div></div>
+                    }
+                    else
+                    {
+                        <div class="stmtx-sum"><div class="stmtx-sum-label">المديونية</div><div class="stmtx-sum-value stmtx-red">@Money(Stmt.TotalDebit) <small>ج.م</small></div></div>
+                        <div class="stmtx-sum"><div class="stmtx-sum-label">المسدد</div><div class="stmtx-sum-value stmtx-green">@Money(Stmt.TotalCredit) <small>ج.م</small></div></div>
+                    }
+                    @if (Stmt.Freight is not null)
+                    {
+                        <div class="stmtx-sum"><div class="stmtx-sum-label">صافي نولون السيارات</div><div class="stmtx-sum-value">@Money(Math.Abs(Stmt.Freight.Closing)) <small>ج.م</small></div><div class="stmtx-sum-cap stmtx-cap-dark">@FreightCaption</div></div>
+                    }
+                    <div class="stmtx-sum stmtx-sum-net"><div class="stmtx-sum-label">@(Stmt.Freight is not null ? "الرصيد الختامي الكلي" : "صافي الرصيد")</div><div class="stmtx-sum-value">@Money(Math.Abs(EffectiveClosing)) <small>ج.م</small></div><div class="stmtx-sum-cap">@NetCaption</div></div>
+                </div>
+            </div>
+
+            <div class="stmtx-card stmtx-screen-only">
+                <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>حركات الحساب<span class="stmtx-count">@CountAr(Stmt.Lines.Count)</span></div>
+
+                <div class="stmtx-table-wrap">
+                    <table class="stmtx-table">
+                        <thead>
+                            <tr><th class="st-start">التاريخ</th><th class="st-start">المستند</th><th class="st-start">البيان</th><th>مدين</th><th>دائن</th><th class="stmtx-run-th">الرصيد الجاري</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr class="stmtx-opening-row">
+                                <td class="st-start stmtx-muted">@(AppliedFrom ?? "—")</td>
+                                <td class="st-start"><span class="stmtx-chip chip-gray">رصيد مرحل</span></td>
+                                <td class="st-start"><strong>الرصيد المرحل من قبل الفترة</strong></td>
+                                <td class="stmtx-money">@(OpeningDebit == 0 ? "—" : Money(OpeningDebit))</td>
+                                <td class="stmtx-money">@(OpeningCredit == 0 ? "—" : Money(OpeningCredit))</td>
+                                <td class="stmtx-money stmtx-run">@Money(Stmt.Opening)</td>
+                            </tr>
+                            @foreach (var l in Stmt.Lines)
+                            {
+                                <tr class="@(l.Kind == "OpeningBalance" ? "stmtx-opening-row" : "")">
+                                    <td class="st-start stmtx-muted">@l.Date.ToString("yyyy-MM-dd")</td>
+                                    <td class="st-start">
+                                        <span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span>
+                                        @if (l.Kind != "OpeningBalance") { <div class="stmtx-ref">@l.Ref</div> }
+                                    </td>
+                                    <td class="st-start">@DescOf(l)</td>
+                                    <td class="stmtx-money @(l.Debit > 0 ? (SupplierMode ? "stmtx-green" : "stmtx-red") : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
+                                    <td class="stmtx-money @(l.Credit > 0 ? (SupplierMode ? "stmtx-red" : "stmtx-green") : "")">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
+                                    <td class="stmtx-money stmtx-run">@Money(l.Balance)</td>
+                                </tr>
+                            }
+                            @if (Stmt.Lines.Count == 0)
+                            {
+                                <tr><td colspan="6" class="stmtx-empty">لا توجد حركات في الفترة المحددة</td></tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr class="stmtx-foot">
+                                <td colspan="3" class="st-start">إجمالي المدة</td>
+                                <td class="stmtx-money">@Money(Stmt.TotalDebit)</td>
+                                <td class="stmtx-money">@Money(Stmt.TotalCredit)</td>
+                                <td class="stmtx-money stmtx-run">@Money(Stmt.Closing)</td>
+                            </tr>
+                            <tr class="stmtx-closing">
+                                <td colspan="5" class="st-start">@ClosingLabel</td>
+                                <td class="stmtx-money">@Money(Math.Abs(Stmt.Closing)) ج.م</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+
+                @* بطاقات الحركات على الهاتف — بلا تمرير جانبي *@
+                <div class="stmtx-cards">
+                    <div class="stmtx-mcard stmtx-mcard-opening">
+                        <div class="stmtx-mcard-top"><span class="stmtx-muted">@(AppliedFrom ?? "—")</span><span class="stmtx-chip chip-gray">رصيد مرحل</span></div>
+                        <div class="stmtx-mcard-desc">الرصيد المرحل من قبل الفترة</div>
+                        <div class="stmtx-mcard-nums">
+                            <div><span>مدين</span><strong>@(OpeningDebit == 0 ? "—" : Money(OpeningDebit))</strong></div>
+                            <div><span>دائن</span><strong>@(OpeningCredit == 0 ? "—" : Money(OpeningCredit))</strong></div>
+                            <div class="stmtx-mcard-run"><span>الرصيد الجاري</span><strong>@Money(Stmt.Opening)</strong></div>
+                        </div>
+                    </div>
+                    @foreach (var l in Stmt.Lines)
+                    {
+                        <div class="stmtx-mcard @(l.Kind == "OpeningBalance" ? "stmtx-mcard-opening" : "")">
+                            <div class="stmtx-mcard-top"><span class="stmtx-muted">@l.Date.ToString("yyyy-MM-dd")</span><span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span></div>
+                            @if (l.Kind != "OpeningBalance") { <div class="stmtx-ref">@l.Ref</div> }
+                            <div class="stmtx-mcard-desc">@DescOf(l)</div>
+                            <div class="stmtx-mcard-nums">
+                                <div><span>مدين</span><strong class="@(l.Debit > 0 ? (SupplierMode ? "stmtx-green" : "stmtx-red") : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</strong></div>
+                                <div><span>دائن</span><strong class="@(l.Credit > 0 ? (SupplierMode ? "stmtx-red" : "stmtx-green") : "")">@(l.Credit == 0 ? "—" : Money(l.Credit))</strong></div>
+                                <div class="stmtx-mcard-run"><span>الرصيد الجاري</span><strong>@Money(l.Balance)</strong></div>
+                            </div>
+                        </div>
+                    }
+                    @if (Stmt.Lines.Count == 0)
+                    {
+                        <div class="stmtx-empty">لا توجد حركات في الفترة المحددة</div>
+                    }
+                    <div class="stmtx-mcard stmtx-mcard-foot">
+                        <div class="stmtx-mcard-desc"><strong>إجمالي المدة</strong></div>
+                        <div class="stmtx-mcard-nums">
+                            <div><span>مدين</span><strong>@Money(Stmt.TotalDebit)</strong></div>
+                            <div><span>دائن</span><strong>@Money(Stmt.TotalCredit)</strong></div>
+                            <div class="stmtx-mcard-run"><span>الرصيد الجاري</span><strong>@Money(Stmt.Closing)</strong></div>
+                        </div>
+                    </div>
+                    <div class="stmtx-mclosing">
+                        <div>@ClosingLabel</div>
+                        <div class="stmtx-mclosing-val">@Money(Math.Abs(Stmt.Closing)) ج.م</div>
+                    </div>
+                </div>
+            </div>
+
+
+            @if (Stmt.Freight is not null)
+            {
+                var f = Stmt.Freight;
+                <div class="stmtx-card stmtx-screen-only">
+                    <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>نولون سيارات المورد<span class="stmtx-count">@f.VehicleCount سيارة · @CountAr(f.Lines.Count)</span></div>
+                    <div class="stmtx-freight-note">النولون غير المفوتر لكل سيارات المورد، مخصومًا منه سلف السائقين ومصاريف الطريق ومصروفات السيارات ودفعات النولون. الرحلة المفوترة في فاتورة معتمدة تنتقل إلى قسم الفواتير ولا تُحسب هنا.</div>
+                    <div class="stmtx-table-wrap">
+                        <table class="stmtx-table">
+                            <thead>
+                                <tr><th class="st-start">التاريخ</th><th class="st-start">المستند</th><th class="st-start">البيان</th><th>مدين (عليه)</th><th>دائن (له)</th><th class="stmtx-run-th">الرصيد الجاري</th></tr>
+                            </thead>
+                            <tbody>
+                                <tr class="stmtx-opening-row">
+                                    <td class="st-start stmtx-muted">@(AppliedFrom ?? "—")</td>
+                                    <td class="st-start"><span class="stmtx-chip chip-gray">رصيد مرحل</span></td>
+                                    <td class="st-start"><strong>صافي النولون المرحل من قبل الفترة</strong></td>
+                                    <td class="stmtx-money">@(f.Opening < 0 ? Money(-f.Opening) : "—")</td>
+                                    <td class="stmtx-money">@(f.Opening > 0 ? Money(f.Opening) : "—")</td>
+                                    <td class="stmtx-money stmtx-run">@Money(f.Opening)</td>
+                                </tr>
+                                @foreach (var l in f.Lines)
+                                {
+                                    <tr>
+                                        <td class="st-start stmtx-muted">@l.Date.ToString("yyyy-MM-dd")</td>
+                                        <td class="st-start"><span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span><div class="stmtx-ref">@l.Ref</div></td>
+                                        <td class="st-start">@DescOf(l)</td>
+                                        <td class="stmtx-money @(l.Debit > 0 ? "stmtx-green" : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
+                                        <td class="stmtx-money @(l.Credit > 0 ? "stmtx-red" : "")">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
+                                        <td class="stmtx-money stmtx-run">@Money(l.Balance)</td>
+                                    </tr>
+                                }
+                                @if (f.Lines.Count == 0)
+                                {
+                                    <tr><td colspan="6" class="stmtx-empty">لا توجد حركات نولون في الفترة المحددة</td></tr>
+                                }
+                            </tbody>
+                            <tfoot>
+                                <tr class="stmtx-foot">
+                                    <td colspan="3" class="st-start">صافي نولون السيارات</td>
+                                    <td class="stmtx-money">@Money(f.TotalDebit)</td>
+                                    <td class="stmtx-money">@Money(f.TotalCredit)</td>
+                                    <td class="stmtx-money stmtx-run">@Money(f.Closing)</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                    <div class="stmtx-cards">
+                        <div class="stmtx-mcard stmtx-mcard-opening">
+                            <div class="stmtx-mcard-top"><span class="stmtx-muted">@(AppliedFrom ?? "—")</span><span class="stmtx-chip chip-gray">رصيد مرحل</span></div>
+                            <div class="stmtx-mcard-desc">صافي النولون المرحل من قبل الفترة</div>
+                            <div class="stmtx-mcard-nums">
+                                <div><span>مدين (عليه)</span><strong>@(f.Opening < 0 ? Money(-f.Opening) : "—")</strong></div>
+                                <div><span>دائن (له)</span><strong>@(f.Opening > 0 ? Money(f.Opening) : "—")</strong></div>
+                                <div class="stmtx-mcard-run"><span>الرصيد الجاري</span><strong>@Money(f.Opening)</strong></div>
+                            </div>
+                        </div>
+                        @foreach (var l in f.Lines)
+                        {
+                            <div class="stmtx-mcard">
+                                <div class="stmtx-mcard-top"><span class="stmtx-muted">@l.Date.ToString("yyyy-MM-dd")</span><span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span></div>
+                                <div class="stmtx-ref">@l.Ref</div>
+                                <div class="stmtx-mcard-desc">@DescOf(l)</div>
+                                <div class="stmtx-mcard-nums">
+                                    <div><span>مدين (عليه)</span><strong class="@(l.Debit > 0 ? "stmtx-green" : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</strong></div>
+                                    <div><span>دائن (له)</span><strong class="@(l.Credit > 0 ? "stmtx-red" : "")">@(l.Credit == 0 ? "—" : Money(l.Credit))</strong></div>
+                                    <div class="stmtx-mcard-run"><span>الرصيد الجاري</span><strong>@Money(l.Balance)</strong></div>
+                                </div>
+                            </div>
+                        }
+                        @if (f.Lines.Count == 0)
+                        {
+                            <div class="stmtx-empty">لا توجد حركات نولون في الفترة المحددة</div>
+                        }
+                        <div class="stmtx-mcard stmtx-mcard-foot">
+                            <div class="stmtx-mcard-desc"><strong>صافي نولون السيارات</strong></div>
+                            <div class="stmtx-mcard-nums">
+                                <div><span>مدين (عليه)</span><strong>@Money(f.TotalDebit)</strong></div>
+                                <div><span>دائن (له)</span><strong>@Money(f.TotalCredit)</strong></div>
+                                <div class="stmtx-mcard-run"><span>الصافي</span><strong>@Money(f.Closing)</strong></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="stmtx-grand stmtx-screen-only">
+                    <div>
+                        <div class="stmtx-grand-label">@GrandLabel</div>
+                        <div class="stmtx-grand-sub">ختامي الفواتير @Money(Stmt.Closing) + صافي النولون @Money(f.Closing)</div>
+                    </div>
+                    <div class="stmtx-grand-val">@Money(Math.Abs(EffectiveClosing)) <small>ج.م</small></div>
+                </div>
+            }
+
+            @* ═══ ورقة الطباعة الاحترافية — للطباعة فقط، لا تظهر على الشاشة ═══ *@
+            <div class="stmtx-print-sheet">
+                <div class="stmtx-ps-head">
+                    <img src="img/logo.png" alt="" class="stmtx-ps-logo" />
+                    <div class="stmtx-ps-co">@CompanyName</div>
+                    <div class="stmtx-ps-title">@Title</div>
+                </div>
+                <table class="stmtx-ps-meta">
+                    <tr>
+                        <td>@PartyLabel: <strong>@PartyName</strong>@(PartyCode is not null ? $" · الكود: {PartyCode}" : "")</td>
+                        <td>الفترة: من @(AppliedFrom ?? "البداية") إلى @(AppliedTo ?? "اليوم")</td>
+                        <td>تاريخ الطباعة: @DateTime.Today.ToString("yyyy-MM-dd")</td>
+                    </tr>
+                </table>
+                <table class="stmtx-ps-sum">
+                    <tr>
+                        <td>الرصيد المرحل<strong>@Money(Stmt.Opening) ج.م</strong></td>
+                        <td>إجمالي مدين<strong>@Money(Stmt.TotalDebit) ج.م</strong></td>
+                        <td>إجمالي دائن<strong>@Money(Stmt.TotalCredit) ج.م</strong></td>
+                        <td class="stmtx-ps-net">@(Stmt.Freight is not null ? "الرصيد الختامي الكلي" : "صافي الرصيد") — @NetCaption<strong>@Money(Math.Abs(EffectiveClosing)) ج.م</strong></td>
+                    </tr>
+                </table>
+                <table class="stmtx-ps-table">
+                    <thead>
+                        <tr><th>التاريخ</th><th>المستند</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد الجاري</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr class="stmtx-ps-opening">
+                            <td>@(AppliedFrom ?? "—")</td>
+                            <td>رصيد مرحل</td>
+                            <td class="stmtx-ps-desc">الرصيد المرحل من قبل الفترة</td>
+                            <td class="stmtx-ps-num">@(OpeningDebit == 0 ? "—" : Money(OpeningDebit))</td>
+                            <td class="stmtx-ps-num">@(OpeningCredit == 0 ? "—" : Money(OpeningCredit))</td>
+                            <td class="stmtx-ps-num stmtx-ps-run">@Money(Stmt.Opening)</td>
+                        </tr>
+                        @foreach (var l in Stmt.Lines)
+                        {
+                            <tr>
+                                <td>@l.Date.ToString("yyyy-MM-dd")</td>
+                                <td>@KindAr(l.Kind)@(l.Kind != "OpeningBalance" ? $" {l.Ref}" : "")</td>
+                                <td class="stmtx-ps-desc">@DescOf(l)</td>
+                                <td class="stmtx-ps-num">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
+                                <td class="stmtx-ps-num">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
+                                <td class="stmtx-ps-num stmtx-ps-run">@Money(l.Balance)</td>
+                            </tr>
+                        }
+                        @if (Stmt.Lines.Count == 0)
+                        {
+                            <tr><td colspan="6" class="stmtx-ps-empty">لا توجد حركات في الفترة المحددة</td></tr>
+                        }
+                        <tr class="stmtx-ps-total">
+                            <td colspan="3">إجمالي المدة</td>
+                            <td class="stmtx-ps-num">@Money(Stmt.TotalDebit)</td>
+                            <td class="stmtx-ps-num">@Money(Stmt.TotalCredit)</td>
+                            <td class="stmtx-ps-num stmtx-ps-run">@Money(Stmt.Closing)</td>
+                        </tr>
+                        <tr class="stmtx-ps-closing">
+                            <td colspan="5">@ClosingLabel</td>
+                            <td class="stmtx-ps-num">@Money(Math.Abs(Stmt.Closing)) ج.م</td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                @if (Stmt.Freight is not null)
+                {
+                    var pf = Stmt.Freight;
+                    <div class="stmtx-ps-sec">نولون سيارات المورد (@pf.VehicleCount سيارة) — غير المفوتر</div>
+                    <table class="stmtx-ps-table">
+                        <thead>
+                            <tr><th>التاريخ</th><th>المستند</th><th>البيان</th><th>مدين (عليه)</th><th>دائن (له)</th><th>الرصيد الجاري</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr class="stmtx-ps-opening">
+                                <td>@(AppliedFrom ?? "—")</td>
+                                <td>رصيد مرحل</td>
+                                <td class="stmtx-ps-desc">صافي النولون المرحل من قبل الفترة</td>
+                                <td class="stmtx-ps-num">@(pf.Opening < 0 ? Money(-pf.Opening) : "—")</td>
+                                <td class="stmtx-ps-num">@(pf.Opening > 0 ? Money(pf.Opening) : "—")</td>
+                                <td class="stmtx-ps-num stmtx-ps-run">@Money(pf.Opening)</td>
+                            </tr>
+                            @foreach (var l in pf.Lines)
+                            {
+                                <tr>
+                                    <td>@l.Date.ToString("yyyy-MM-dd")</td>
+                                    <td>@KindAr(l.Kind) @l.Ref</td>
+                                    <td class="stmtx-ps-desc">@DescOf(l)</td>
+                                    <td class="stmtx-ps-num">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
+                                    <td class="stmtx-ps-num">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
+                                    <td class="stmtx-ps-num stmtx-ps-run">@Money(l.Balance)</td>
+                                </tr>
+                            }
+                            @if (pf.Lines.Count == 0)
+                            {
+                                <tr><td colspan="6" class="stmtx-ps-empty">لا توجد حركات نولون في الفترة المحددة</td></tr>
+                            }
+                            <tr class="stmtx-ps-total">
+                                <td colspan="3">صافي نولون السيارات</td>
+                                <td class="stmtx-ps-num">@Money(pf.TotalDebit)</td>
+                                <td class="stmtx-ps-num">@Money(pf.TotalCredit)</td>
+                                <td class="stmtx-ps-num stmtx-ps-run">@Money(pf.Closing)</td>
+                            </tr>
+                            <tr class="stmtx-ps-closing">
+                                <td colspan="5">@GrandLabel</td>
+                                <td class="stmtx-ps-num">@Money(Math.Abs(EffectiveClosing)) ج.م</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                }
+                <div class="stmtx-ps-foot">@CompanyName · @Title · @PartyName</div>
+            </div>
+        }
+    }
+</div>
+
+<style>
+    .stmtx-hero-wrap { padding: 16px clamp(16px, 3vw, 40px) 0; max-width: 1440px; margin: 0 auto; width: 100%; box-sizing: border-box; position: relative; z-index: 1; }
+    .stmtx-hero-wrap .fc-hero { border-radius: 20px !important; overflow: hidden; box-shadow: 0 12px 32px rgba(13,38,84,.15), 0 4px 12px rgba(13,38,84,.08); border: 1px solid rgba(255,255,255,.08); }
+    .stmtx-hero-wrap .fc-hero.fc-hero-slim { padding-top: 18px !important; padding-bottom: 22px !important; }
+    .stmtx-hero-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+    .stmtx-hero-title { flex: 1; min-width: 200px; }
+    .stmtx-crumb { font-size: 11.5px; font-weight: 700; color: rgba(255,255,255,.55); margin-bottom: 2px; }
+    .stmtx-hero-sub { font-size: 13px; color: #FFC98A; font-weight: 700; }
+    .stmtx-hero-side { display: flex; flex-direction: column; gap: 10px; min-width: 280px; }
+    .stmtx-balance { background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.22); border-radius: 14px; padding: 12px 18px; text-align: center; backdrop-filter: blur(6px); }
+    .stmtx-balance-label { color: #fff; font-size: 13px; font-weight: 800; }
+    .stmtx-balance-value { color: #fff; font-size: 30px; font-weight: 900; line-height: 1.25; font-family: "Inter", Arial, sans-serif; }
+    .stmtx-balance-value small { font-size: 13px; color: #FFC98A; font-weight: 800; }
+    .stmtx-balance-cap { color: rgba(255,255,255,.75); font-size: 11.5px; font-weight: 600; }
+    .stmtx-hero-actions { display: flex; gap: 8px; }
+    .stmtx-btn-print { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 16px; border: none; border-radius: 9px; background: #FF8015; color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(255,128,21,.35); transition: all .15s; white-space: nowrap; }
+    .stmtx-btn-print:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(255,128,21,.45); }
+    .stmtx-btn-back { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 14px; border-radius: 9px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.25); color: rgba(255,255,255,.9); font-family: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: background .15s; }
+    .stmtx-btn-back:hover { background: rgba(255,255,255,.16); }
+    .stmtx-btn-back svg { transform: rotate(180deg); }
+
+    .stmtx-body { background: #f4f7fb; min-height: calc(100vh - 180px); padding: 18px clamp(16px, 3vw, 40px) 96px; max-width: 1440px; width: 100%; margin: 0 auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
+    .stmtx-card { background: #fff; border: 1px solid #dde5f0; border-radius: 14px; box-shadow: 0 2px 6px rgba(15,41,82,.04), 0 10px 30px rgba(15,41,82,.06); padding: 16px 18px; }
+    .stmtx-msg { text-align: center; color: #8899ae; font-size: 13px; padding: 34px; }
+    .stmtx-sec-head { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 900; color: #1c2c44; margin-bottom: 14px; }
+    .stmtx-sec-bar { width: 4px; height: 18px; border-radius: 2px; background: #FF8015; flex: 0 0 4px; }
+    .stmtx-count { margin-inline-start: auto; background: #eaf1ff; color: #0B56DF; font-size: 11px; font-weight: 800; padding: 3px 10px; border-radius: 999px; }
+
+    .stmtx-presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .stmtx-preset { height: 34px; padding: 0 16px; border-radius: 999px; border: 1px solid #d8e2f0; background: #fafcff; color: #344258; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: all .12s; }
+    .stmtx-preset:hover { border-color: #0B56DF; color: #0B56DF; }
+    .stmtx-preset.active { background: #0B56DF; border-color: #0B56DF; color: #fff; }
+    .stmtx-date-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+    .stmtx-field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 160px; }
+    .stmtx-field label { font-size: 11px; font-weight: 800; color: #344258; }
+    .stmtx-field input { height: 40px; width: 100%; box-sizing: border-box; border: 1px solid #d8e2f0; border-radius: 8px; background: #fafcff; color: #1c2c44; font-family: inherit; font-size: 13px; padding: 0 10px; outline: none; }
+    .stmtx-field input:focus { border-color: #0B56DF; box-shadow: 0 0 0 3px rgba(11,86,223,.10); }
+    .stmtx-btn-apply { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 40px; padding: 0 22px; border: none; border-radius: 8px; background: #0B56DF; color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; transition: all .12s; }
+    .stmtx-btn-apply:hover { background: #083CA8; }
+    .stmtx-period-cap { margin-top: 10px; font-size: 12px; color: #6b7d95; }
+    .stmtx-period-cap strong { color: #0B56DF; }
+
+    .stmtx-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .stmtx-sum { padding: 14px; border-radius: 12px; background: #f5f7fa; border: 1px solid #e4eaf3; text-align: center; }
+    .stmtx-sum-label { font-size: 11px; font-weight: 700; color: #8899ae; }
+    .stmtx-sum-value { font-family: "Inter", Arial, sans-serif; font-size: 18px; font-weight: 900; color: #1c2c44; margin-top: 4px; white-space: nowrap; }
+    .stmtx-sum-value small { font-size: 10px; color: #8899ae; }
+    .stmtx-sum-net { background: linear-gradient(135deg, #0B56DF, #083CA8); border-color: #0B56DF; }
+    .stmtx-sum-net .stmtx-sum-label { color: rgba(255,255,255,.8); }
+    .stmtx-sum-net .stmtx-sum-value { color: #fff; font-size: 22px; }
+    .stmtx-sum-net .stmtx-sum-value small { color: #FFC98A; }
+    .stmtx-red { color: #e03048 !important; }
+    .stmtx-green { color: #16a35b !important; }
+
+    .stmtx-table-wrap { overflow-x: auto; }
+    .stmtx-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .stmtx-table thead th { padding: 11px 12px; background: #eef3fb; color: #4a5a74; font-size: 11px; font-weight: 800; text-align: center; border-bottom: 2px solid #e4eaf3; white-space: nowrap; }
+    .stmtx-table .st-start { text-align: right; }
+    .stmtx-table tbody td { padding: 11px 12px; color: #526070; text-align: center; vertical-align: middle; border-bottom: 1px solid #f0f3f8; }
+    .stmtx-table tbody tr:hover { background: #fafcff; }
+    .stmtx-opening-row td { background: #fff8ee !important; font-weight: 700; }
+    .stmtx-money { font-family: "Inter", Arial, sans-serif; font-weight: 600; white-space: nowrap; }
+    .stmtx-run { font-weight: 900; color: #1c2c44; background: #f2f6fd; }
+    .stmtx-run-th { background: #e2ecfd !important; }
+    .stmtx-muted { color: #8899ae; font-size: 11.5px; white-space: nowrap; }
+    .stmtx-ref { font-size: 11.5px; font-weight: 700; color: #1c2c44; margin-top: 3px; font-family: "Inter", Arial, sans-serif; white-space: nowrap; }
+    .stmtx-chip { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 7px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+    .stmtx-chip.chip-purple { background: #f3eeff; color: #7c4dbd; border: 1px solid #d0bfef; }
+    .stmtx-chip.chip-green { background: #e9f8f0; color: #16a35b; border: 1px solid #b0e0c5; }
+    .stmtx-chip.chip-blue { background: #eaf1ff; color: #0B56DF; border: 1px solid #c0d4fb; }
+    .stmtx-chip.chip-gray { background: #f0f3f8; color: #8899ae; border: 1px solid #dde5f0; }
+    .stmtx-empty { text-align: center; color: #8899ae; padding: 22px; font-size: 12.5px; }
+    .stmtx-table tfoot td { padding: 11px 12px; text-align: center; border-top: 2px solid #dbe4f0; background: #f9fafd; font-weight: 800; color: #1c2c44; }
+    .stmtx-table tfoot .st-start { text-align: right; }
+    .stmtx-closing td { background: #0A1B3B !important; color: #fff !important; font-size: 13.5px; }
+    .stmtx-closing .stmtx-money { color: #FFC98A; font-size: 15px; }
+
+    .stmtx-cards { display: none; }
+    .stmtx-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 280px; background: #fff; border: 1px solid #dde5f0; border-radius: 14px; padding: 40px; text-align: center; }
+    .stmtx-state-icon { width: 68px; height: 68px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #fff0f2; color: #e03048; }
+    .stmtx-state h3 { margin: 0; font-size: 17px; font-weight: 800; color: #1c2c44; }
+    .stmtx-state p { margin: 0; font-size: 13px; color: #6b7d95; }
+    .stmtx-btn-excel { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 14px; border-radius: 9px; background: rgba(22,163,91,.16); border: 1px solid rgba(22,163,91,.55); color: #B9F0D2; font-family: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; white-space: nowrap; transition: background .15s; }
+    .stmtx-btn-excel:hover { background: rgba(22,163,91,.28); }
+    .stmtx-sum-cap { font-size: 11px; font-weight: 800; color: #FFC98A; margin-top: 2px; }
+    .stmtx-print-sheet { display: none; }
+
+    @@media (max-width: 680px) {
+        .stmtx-body { padding: 12px 12px 90px; }
+        .stmtx-hero-wrap { padding: 12px 12px 0; }
+        .stmtx-hero-row { flex-direction: column; align-items: stretch; }
+        .stmtx-hero-side { min-width: 0; }
+        .stmtx-date-row { flex-direction: column; align-items: stretch; }
+        .stmtx-summary { grid-template-columns: repeat(3, 1fr); }
+        .stmtx-summary-5 { grid-template-columns: repeat(2, 1fr); }
+        .stmtx-grand-val { font-size: 24px; }
+        .stmtx-sum-net { grid-column: 1 / -1; order: -1; }
+        .stmtx-sum { padding: 10px 6px; }
+        .stmtx-sum-value { font-size: 14px; }
+        .stmtx-sum-net .stmtx-sum-value { font-size: 24px; }
+        .stmtx-table-wrap { display: none; }
+        .stmtx-cards { display: flex; flex-direction: column; gap: 10px; }
+        .stmtx-mcard { border: 1px solid #e4eaf3; border-radius: 12px; padding: 12px; background: #fff; }
+        .stmtx-mcard-opening { background: #fff8ee; border-color: #f0d898; }
+        .stmtx-mcard-foot { background: #f2f6fd; }
+        .stmtx-mcard-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+        .stmtx-mcard-desc { font-size: 12px; color: #526070; margin-bottom: 10px; }
+        .stmtx-mcard-nums { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 8px; text-align: center; }
+        .stmtx-mcard-nums span { display: block; font-size: 10px; font-weight: 700; color: #8899ae; margin-bottom: 3px; }
+        .stmtx-mcard-nums strong { font-family: "Inter", Arial, sans-serif; font-size: 13px; color: #1c2c44; white-space: nowrap; }
+        .stmtx-mcard-run { background: #eef3fb; border-radius: 8px; padding: 6px 2px; margin: -6px 0; }
+        .stmtx-mclosing { background: #0A1B3B; color: #fff; border-radius: 12px; padding: 14px; text-align: center; font-weight: 800; font-size: 13px; }
+        .stmtx-mclosing-val { color: #FFC98A; font-size: 20px; font-weight: 900; font-family: "Inter", Arial, sans-serif; margin-top: 4px; }
+    }
+
+    .stmtx-summary-5 { grid-template-columns: repeat(5, 1fr); }
+    .stmtx-cap-dark { color: #6b7d95 !important; }
+    .stmtx-freight-note { font-size: 12px; color: #6b7d95; margin: -6px 0 12px; line-height: 1.7; }
+    .stmtx-grand { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; background: #0A1B3B; border-radius: 14px; padding: 18px 20px; color: #fff; box-shadow: 0 10px 30px rgba(10,27,59,.25); }
+    .stmtx-grand-label { font-size: 15px; font-weight: 900; }
+    .stmtx-grand-sub { font-size: 11.5px; color: rgba(255,255,255,.65); margin-top: 3px; font-family: "Inter", Arial, sans-serif; }
+    .stmtx-grand-val { font-family: "Inter", Arial, sans-serif; font-size: 30px; font-weight: 900; color: #FFC98A; white-space: nowrap; }
+    .stmtx-grand-val small { font-size: 13px; }
+
+    @@media print {
+        @@page { size: A4; margin: 14mm 12mm 16mm;
+            @@bottom-center { content: "صفحة " counter(page) " من " counter(pages); font-size: 9pt; color: #6b7d95; } }
+        .stmtx-body { padding: 0 !important; background: #fff; min-height: 0; }
+        .stmtx-screen-only { display: none !important; }
+        .stmtx-print-sheet { display: block; color: #1c2c44; font-size: 10.5pt; }
+        .stmtx-ps-head { text-align: center; border-bottom: 3px solid #0B56DF; padding-bottom: 10px; margin-bottom: 10px; }
+        .stmtx-ps-logo { height: 52px; margin-bottom: 4px; }
+        .stmtx-ps-co { font-size: 16pt; font-weight: 900; color: #0A1B3B; }
+        .stmtx-ps-title { font-size: 13pt; font-weight: 800; color: #0B56DF; margin-top: 2px; }
+        .stmtx-ps-meta { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 9.5pt; color: #344258; }
+        .stmtx-ps-meta td { padding: 2px 0; }
+        .stmtx-ps-meta td:nth-child(2) { text-align: center; }
+        .stmtx-ps-meta td:last-child { text-align: left; }
+        .stmtx-ps-sum { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+        .stmtx-ps-sum td { border: 1px solid #dbe4f0; background: #f5f7fa; padding: 7px 10px; text-align: center; font-size: 9.5pt; color: #526070; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .stmtx-ps-sum strong { display: block; font-size: 12pt; color: #1c2c44; font-family: "Inter", Arial, sans-serif; margin-top: 2px; }
+        .stmtx-ps-sum td.stmtx-ps-net { background: #0B56DF; color: #fff; font-weight: 800; }
+        .stmtx-ps-sum td.stmtx-ps-net strong { color: #FFC98A; }
+        .stmtx-ps-table { width: 100%; border-collapse: collapse; font-size: 10pt; }
+        .stmtx-ps-table thead { display: table-header-group; }
+        .stmtx-ps-table thead th { background: #0B56DF; color: #fff; padding: 8px; font-size: 9.5pt; font-weight: 800; border: 1px solid #0B56DF; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .stmtx-ps-table tbody td { padding: 7px 8px; border-bottom: 1px solid #e4eaf3; text-align: center; color: #344258; }
+        .stmtx-ps-table tr { page-break-inside: avoid; }
+        .stmtx-ps-desc { text-align: right !important; }
+        .stmtx-ps-num { font-family: "Inter", Arial, sans-serif; font-weight: 600; white-space: nowrap; }
+        .stmtx-ps-run { font-weight: 900; color: #1c2c44; background: #f2f6fd; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .stmtx-ps-opening td { background: #fff8ee; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .stmtx-ps-empty { text-align: center; color: #8899ae; padding: 18px; }
+        .stmtx-ps-total td { background: #eef3fb; font-weight: 900; color: #1c2c44; border-top: 2px solid #0B56DF; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .stmtx-ps-closing td { background: #0A1B3B; color: #fff; font-weight: 900; font-size: 11pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .stmtx-ps-closing .stmtx-ps-num { color: #FFC98A; }
+        .stmtx-ps-sec { font-size: 12pt; font-weight: 900; color: #0A1B3B; margin: 16px 0 8px; border-bottom: 2px solid #FF8015; padding-bottom: 4px; }
+        .stmtx-ps-foot { margin-top: 14px; padding-top: 8px; border-top: 1px solid #dbe4f0; text-align: center; font-size: 8.5pt; color: #8899ae; }
+    }
+</style>
+
+@code {
+    public class StmtLine
+    {
+        public DateTime Date { get; set; }
+        public string Kind { get; set; } = "";
+        public string Ref { get; set; } = "";
+        public string? Description { get; set; }
+        public decimal Debit { get; set; }
+        public decimal Credit { get; set; }
+        public decimal Balance { get; set; }
+        public string? SubRef { get; set; }
+        public string? Plate { get; set; }
+        public string? Driver { get; set; }
+    }
+
+    public class FreightSection
+    {
+        public int VehicleCount { get; set; }
+        public decimal Opening { get; set; }
+        public List<StmtLine> Lines { get; set; } = new();
+        public decimal TotalDebit { get; set; }
+        public decimal TotalCredit { get; set; }
+        public decimal Closing { get; set; }
+    }
+
+    public class Statement
+    {
+        public string PartyName { get; set; } = "";
+        public decimal Opening { get; set; }
+        public List<StmtLine> Lines { get; set; } = new();
+        public decimal TotalDebit { get; set; }
+        public decimal TotalCredit { get; set; }
+        public decimal Closing { get; set; }
+        public FreightSection? Freight { get; set; }
+        public decimal? GrandClosing { get; set; }
+    }
+
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public string PartyLabel { get; set; } = "";
+    [Parameter] public string? PartyName { get; set; }
+    [Parameter] public string? PartyCode { get; set; }
+    [Parameter] public string BackLabel { get; set; } = "";
+    [Parameter] public string BackUrl { get; set; } = "/";
+    [Parameter] public string CompanyName { get; set; } = "";
+    [Parameter] public string PermissionCode { get; set; } = "";
+    [Parameter] public bool CanView { get; set; }
+    [Parameter] public bool Loading { get; set; }
+    [Parameter] public bool SupplierMode { get; set; }
+    [Parameter] public Statement? Stmt { get; set; }
+    [Parameter] public string? From { get; set; }
+    [Parameter] public string? To { get; set; }
+    [Parameter] public string? AppliedFrom { get; set; }
+    [Parameter] public string? AppliedTo { get; set; }
+    [Parameter] public EventCallback<(string? From, string? To)> OnLoad { get; set; }
+    [Parameter] public EventCallback OnPrint { get; set; }
+    [Parameter] public EventCallback OnExcel { get; set; }
+
+    private string? _from;
+    private string? _to;
+    private string _preset = "month";
+    private (string?, string?)? _synced;
+
+    protected override void OnParametersSet()
+    {
+        if (_synced != (AppliedFrom, AppliedTo))
+        {
+            _synced = (AppliedFrom, AppliedTo);
+            _from = From; _to = To;
+        }
+    }
+
+    /* نص اتجاه الرصيد ينقلب مع الإشارة في الكشفين، والصفر محايد.
+       المبلغ يُعرض دائمًا بقيمته المطلقة والنص يحدد الاتجاه. */
+    /* الرصيد الفعلي المعروض في الهيرو والملخص: الختامي الكلي لمورد النقل */
+    private decimal EffectiveClosing => Stmt!.GrandClosing ?? Stmt.Closing;
+
+    private string BalanceCaption => EffectiveClosing == 0 ? "لا رصيد مستحق حتى اليوم"
+        : SupplierMode
+            ? (EffectiveClosing > 0 ? "مستحق للمورد حتى اليوم" : "مستحق على المورد حتى اليوم")
+            : (EffectiveClosing > 0 ? "مستحق على العميل حتى اليوم" : "مستحق للعميل حتى اليوم");
+
+    private string GrandLabel => EffectiveClosing == 0 ? "الرصيد الختامي الكلي — لا رصيد مستحق"
+        : EffectiveClosing > 0 ? "الرصيد الختامي الكلي المستحق للمورد"
+                                : "الرصيد الختامي الكلي المستحق على المورد";
+
+    private string FreightCaption => Stmt!.Freight!.Closing == 0 ? "لا صافي نولون"
+        : Stmt.Freight.Closing > 0 ? "مستحق للمورد" : "مستحق على المورد";
+
+    private string ClosingLabel => Stmt!.Closing == 0 ? "الرصيد الختامي — لا رصيد مستحق"
+        : SupplierMode
+            ? (Stmt.Closing > 0 ? "الرصيد الختامي المستحق للمورد" : "الرصيد الختامي المستحق على المورد")
+            : (Stmt.Closing > 0 ? "الرصيد الختامي المستحق على العميل" : "الرصيد الختامي المستحق للعميل");
+
+    private string NetCaption => EffectiveClosing == 0 ? "لا رصيد مستحق"
+        : SupplierMode
+            ? (EffectiveClosing > 0 ? "مستحق للمورد" : "مستحق على المورد")
+            : (EffectiveClosing > 0 ? "مستحق على العميل" : "مستحق للعميل");
+
+    private string PeriodCaption =>
+        $"{AppliedFrom ?? "البداية"} حتى {AppliedTo ?? "اليوم"}";
+
+    /* سطر الرصيد المرحل: الموجب عند العميل مدين، وعند المورد دائن */
+    private decimal OpeningDebit => Stmt is null ? 0
+        : SupplierMode ? (Stmt.Opening < 0 ? -Stmt.Opening : 0)
+                       : (Stmt.Opening > 0 ? Stmt.Opening : 0);
+    private decimal OpeningCredit => Stmt is null ? 0
+        : SupplierMode ? (Stmt.Opening > 0 ? Stmt.Opening : 0)
+                       : (Stmt.Opening < 0 ? -Stmt.Opening : 0);
+
+    private static string Money(decimal v) => v.ToString("N2");
+
+    private static string CountAr(int n) => n switch
+    {
+        0 => "لا حركات",
+        1 => "حركة واحدة",
+        2 => "حركتان",
+        _ => $"{n} حركة"
+    };
+
+    private string KindAr(string k) => k switch
+    {
+        "Invoice" => SupplierMode ? "فاتورة مورد" : "فاتورة مبيعات",
+        "CreditNote" => "إشعار دائن",
+        "Payment" => SupplierMode ? "سند صرف" : "سند قبض",
+        "OpeningBalance" => "رصيد افتتاحي",
+        "Freight" => "نولون نقلة",
+        "CustodyFreight" => "سلفة نولون",
+        "CustodyRoad" => "مصاريف طريق",
+        "OpsAdvance" => "سلفة نولون تشغيل",
+        "VehicleExpense" => "مصروف سيارة",
+        "FreightPayment" => "دفعة نولون",
+        _ => k
+    };
+
+    private static string ChipClass(string k) => k switch
+    {
+        "Invoice" => "chip-purple",
+        "Payment" => "chip-green",
+        "CreditNote" => "chip-blue",
+        "Freight" => "chip-purple",
+        "FreightPayment" => "chip-green",
+        "CustodyFreight" or "CustodyRoad" or "OpsAdvance" or "VehicleExpense" => "chip-blue",
+        _ => "chip-gray"
+    };
+
+    private string DescOf(StmtLine l)
+    {
+        if (l.Kind == "OpeningBalance") return $"رصيد سابق كما في {l.Date:yyyy-MM-dd}";
+        var parts = new[] { l.Plate, l.Driver,
+                l.SubRef is null ? null : $"حجز {l.SubRef}", l.Description }
+            .Where(x => !string.IsNullOrWhiteSpace(x));
+        var d = string.Join(" · ", parts);
+        return string.IsNullOrWhiteSpace(d) ? "—" : d;
+    }
+
+    private async Task Apply()
+    {
+        _preset = "";
+        await OnLoad.InvokeAsync((Empty(_from), Empty(_to)));
+    }
+
+    private async Task Preset(string p)
+    {
+        _preset = p;
+        var today = DateTime.Today;
+        switch (p)
+        {
+            case "month":
+                _from = new DateTime(today.Year, today.Month, 1).ToString("yyyy-MM-dd");
+                _to = null;
+                break;
+            case "last":
+                var first = new DateTime(today.Year, today.Month, 1).AddMonths(-1);
+                _from = first.ToString("yyyy-MM-dd");
+                /* نهاية الفترة حصرية في الخادم — أول الشهر الحالي = آخر الشهر الماضي كاملًا */
+                _to = first.AddMonths(1).ToString("yyyy-MM-dd");
+                break;
+            default:
+                _from = null; _to = null;
+                break;
+        }
+        await OnLoad.InvokeAsync((_from, _to));
+    }
+
+    private static string? Empty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
+}

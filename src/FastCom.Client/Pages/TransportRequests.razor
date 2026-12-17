@@ -556,7 +556,7 @@
                             <div class="rq-trip-meta">@(string.IsNullOrWhiteSpace(t.DriverName) && string.IsNullOrWhiteSpace(t.VehiclePlate) ? "—" : $"{t.DriverName} · {t.VehiclePlate}")</div>
                             <div class="rq-trip-meta"><span class="opf-chip">@TripStatusAr(t.Status)</span>@(t.PlannedStartAt is not null ? $" · {t.PlannedStartAt:yyyy-MM-dd HH:mm}" : "")</div>
                         </div>
-                        <button type="button" class="rq-trip-do @(t.CanStart?"is-start":"is-done")" disabled="@_tripBusy" @onclick="() => RunTripActionAsync(_tripPickerItem, t)">
+                        <button type="button" class="rq-trip-do @(t.CanStart?"is-start":"is-done")" disabled="@_tripBusy" @onclick="() => AskTripTime(_tripPickerItem, t)">
                             @if (t.CanStart)
                             { <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg><span>بدء الرحلة</span> }
                             else
@@ -570,6 +570,16 @@
         </div>
     </div>
 }
+
+<TripTimeDialog Visible="@(_tripTimeAction is not null)"
+                Title="@(_tripTimeAction?.CanStart == true ? "بدء الرحلة" : "إنهاء الرحلة")"
+                Subtitle="@(_tripTimeAction is null ? null : $"رحلة {_tripTimeAction.TripNumber} · {_tripTimeAction.DriverName} · {_tripTimeAction.VehiclePlate}")"
+                FieldLabel="@(_tripTimeAction?.CanStart == true ? "تاريخ ووقت بدء الرحلة" : "تاريخ ووقت إنهاء الرحلة")"
+                ConfirmText="@(_tripTimeAction?.CanStart == true ? "تأكيد البدء" : "تأكيد الإنهاء")"
+                Initial="@(_tripTimeAction?.CanStart == true ? (_tripTimeAction.PlannedStartAt ?? DateTime.Now) : DateTime.Now)"
+                Busy="@_tripBusy"
+                OnConfirm="ConfirmTripTimeAsync"
+                OnCancel="() => _tripTimeAction = null" />
 
 @code {
     private AuthUser? _user;
@@ -587,6 +597,20 @@
     private bool CanDelete => _user?.Can("OPERATION.DELETE") ?? false;
     private Item? _tripPickerItem;
     private bool _tripBusy;
+    private RequestTripAction? _tripTimeAction;
+    private Item? _tripTimeItem;
+
+    /* تأكيد التاريخ قبل التنفيذ: البدء مملوء بالمخطط، والإنهاء بالآن */
+    private void AskTripTime(Item o, RequestTripAction t)
+    { _tripTimeItem = o; _tripTimeAction = t; }
+
+    private async Task ConfirmTripTimeAsync(string? when)
+    {
+        var o = _tripTimeItem; var t = _tripTimeAction;
+        _tripTimeAction = null;
+        if (o is null || t is null) return;
+        await RunTripActionAsync(o, t, when);
+    }
     private long? _confirmDeleteId;
 
     private void OpenTripPicker(Item o, List<RequestTripAction> actions) { _confirmDeleteId = null; _tripPickerItem = o; }
@@ -604,7 +628,8 @@
                 TripNumber = o.StartTripNumber ?? sid.ToString(),
                 Status = "Assigned",
                 DriverName = o.StartTripDriverName ?? "",
-                VehiclePlate = o.StartTripVehiclePlate ?? ""
+                VehiclePlate = o.StartTripVehiclePlate ?? "",
+                PlannedStartAt = o.StartTripPlannedStartAt
             });
         if (o.CompleteTripId is long cid)
             list.Add(new RequestTripAction
@@ -653,6 +678,7 @@
         public string? StartTripNumber { get; set; }
         public string? StartTripDriverName { get; set; }
         public string? StartTripVehiclePlate { get; set; }
+        public DateTime? StartTripPlannedStartAt { get; set; }
         public long?   CompleteTripId     { get; set; }
         public string? CompleteTripNumber { get; set; }
         public string? CompleteTripDriverName { get; set; }
@@ -736,51 +762,21 @@
     private void OpenCreate() => Nav.NavigateTo("/transport-requests/new");
     private void OpenEdit(Item o) => Nav.NavigateTo($"/transport-requests/new/{o.OperationId}");
 
-    private async Task RunTripActionAsync(Item o, RequestTripAction t)
+    private async Task RunTripActionAsync(Item o, RequestTripAction t, string? when)
     {
         o._actionsOpen = false; _tripBusy = true;
         try
         {
             var path = t.CanStart ? $"api/trips/{t.TripId}/start" : $"api/trips/{t.TripId}/complete";
             var body = t.CanStart
-                ? (object)new { actualStartAt = (string?)null, startOdometer = (string?)null }
-                : new { actualEndAt = (string?)null, endOdometer = (string?)null };
+                ? (object)new { actualStartAt = when, startOdometer = (string?)null }
+                : new { actualEndAt = when, endOdometer = (string?)null };
             var res = await Http.PostAsJsonAsync(path, body);
             Snackbar.Add(await MsgOf(res), res.IsSuccessStatusCode ? Severity.Success : Severity.Error);
             if (res.IsSuccessStatusCode) { _tripPickerItem = null; await LoadAsync(); }
         }
         catch (Exception ex) { Snackbar.Add("فشل إجراء الرحلة: " + ex.Message, Severity.Error); }
         finally { _tripBusy = false; }
-    }
-
-    /* بدء أقدم رحلة مخططة في الطلب مباشرة من القائمة — وقت البدء هو الآن،
-       وعدّاد الكيلومترات يُسجل من شاشة الرحلات عند الحاجة */
-    private async Task StartTripAsync(Item o)
-    {
-        if (o.StartTripId is null) return;
-        try
-        {
-            var res = await Http.PostAsJsonAsync($"api/trips/{o.StartTripId}/start",
-                new { actualStartAt = (string?)null, startOdometer = (string?)null });
-            Snackbar.Add(await MsgOf(res), res.IsSuccessStatusCode ? Severity.Success : Severity.Error);
-            if (res.IsSuccessStatusCode) await LoadAsync();
-        }
-        catch (Exception ex) { Snackbar.Add("فشل بدء الرحلة: " + ex.Message, Severity.Error); }
-    }
-
-    /* إنهاء أقدم رحلة بدأت في الطلب — وقت الانتهاء الآن؛ إنهاء الرحلة
-       يجعل العملية «مسلّمة» ولا يُقفلها */
-    private async Task CompleteTripAsync(Item o)
-    {
-        if (o.CompleteTripId is null) return;
-        try
-        {
-            var res = await Http.PostAsJsonAsync($"api/trips/{o.CompleteTripId}/complete",
-                new { actualEndAt = (string?)null, endOdometer = (string?)null });
-            Snackbar.Add(await MsgOf(res), res.IsSuccessStatusCode ? Severity.Success : Severity.Error);
-            if (res.IsSuccessStatusCode) await LoadAsync();
-        }
-        catch (Exception ex) { Snackbar.Add("فشل إنهاء الرحلة: " + ex.Message, Severity.Error); }
     }
 
     private async Task DeleteAsync(Item o)
@@ -794,7 +790,6 @@
         }
         catch (Exception ex) { Snackbar.Add("فشل الحذف: " + ex.Message, Severity.Error); }
     }
-
     /* إقفال العملية بعد انتهاء كل رحلاتها — قرار مستقل عن إنهاء الرحلات */
     private async Task CloseOperationAsync(Item o)
     {

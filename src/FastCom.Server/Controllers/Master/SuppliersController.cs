@@ -27,13 +27,16 @@ public class SuppliersController : ControllerBase
         int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : -1;
 
     public record ListItem(int SupplierId, string SupplierCode, string SupplierType,
-        string NameAr, string? Phone, string? TaxNumber, bool IsActive);
+        string NameAr, string? Phone, string? TaxNumber, bool IsActive,
+        decimal OpeningBalance = 0, DateOnly? OpeningBalanceDate = null);
 
     public record Detail(int SupplierId, string SupplierCode, string SupplierType, string NameAr,
-        string? NameEn, string? TaxNumber, string? Phone, string? Email, string? Address, int? PaymentTermId, bool IsActive);
+        string? NameEn, string? TaxNumber, string? Phone, string? Email, string? Address, int? PaymentTermId, bool IsActive,
+        decimal OpeningBalance = 0, DateOnly? OpeningBalanceDate = null);
 
     public record Upsert(string SupplierType, string NameAr, string? NameEn, string? TaxNumber,
-        string? Phone, string? Email, string? Address, int? PaymentTermId);
+        string? Phone, string? Email, string? Address, int? PaymentTermId,
+        decimal OpeningBalance = 0, DateOnly? OpeningBalanceDate = null);
 
     [HttpGet]
     [Authorize(Policy = "PERM:SUPPLIER.VIEW")]
@@ -42,7 +45,7 @@ public class SuppliersController : ControllerBase
             .Where(s => !s.IsDeleted)
             .OrderByDescending(s => s.SupplierId)
             .Select(s => new ListItem(s.SupplierId, s.SupplierCode, s.SupplierType,
-                s.NameAr, s.Phone, s.TaxNumber, s.IsActive))
+                s.NameAr, s.Phone, s.TaxNumber, s.IsActive, s.OpeningBalance, s.OpeningBalanceDate))
             .ToListAsync(ct));
 
     [HttpGet("{id:int}")]
@@ -52,7 +55,8 @@ public class SuppliersController : ControllerBase
         var s = await _db.Suppliers.AsNoTracking().FirstOrDefaultAsync(x => x.SupplierId == id && !x.IsDeleted, ct);
         if (s is null) return NotFound(new { message = "المورد مش موجود" });
         return Ok(new Detail(s.SupplierId, s.SupplierCode, s.SupplierType, s.NameAr, s.NameEn,
-            s.TaxNumber, s.Phone, s.Email, s.Address, s.PaymentTermId, s.IsActive));
+            s.TaxNumber, s.Phone, s.Email, s.Address, s.PaymentTermId, s.IsActive,
+            s.OpeningBalance, s.OpeningBalanceDate));
     }
 
     [HttpPost]
@@ -70,6 +74,7 @@ public class SuppliersController : ControllerBase
             NameEn = B(req.NameEn), TaxNumber = B(req.TaxNumber),
             Phone = B(req.Phone), Email = B(req.Email), Address = B(req.Address),
             PaymentTermId = req.PaymentTermId,
+            OpeningBalance = req.OpeningBalance, OpeningBalanceDate = req.OpeningBalanceDate,
             IsActive = true, CreatedBy = CurrentUserId()
         };
         _db.Suppliers.Add(s);
@@ -91,6 +96,7 @@ public class SuppliersController : ControllerBase
         s.NameEn = B(req.NameEn); s.TaxNumber = B(req.TaxNumber);
         s.Phone = B(req.Phone); s.Email = B(req.Email); s.Address = B(req.Address);
         s.PaymentTermId = req.PaymentTermId;
+        s.OpeningBalance = req.OpeningBalance; s.OpeningBalanceDate = req.OpeningBalanceDate;
         s.UpdatedAt = DateTime.UtcNow; s.UpdatedBy = CurrentUserId();
         await _db.SaveChangesAsync(ct);
         return Ok(new { message = "تم حفظ التعديل" });

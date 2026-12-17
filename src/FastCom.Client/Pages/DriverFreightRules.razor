@@ -150,6 +150,13 @@
                         </svg>
                         عرض <strong>@Filtered.Count()</strong> من <strong>@_items.Count</strong>
                     </div>
+                    @if (CanManage)
+                    {
+                        <button type="button" class="dfr-inc-btn" @onclick="OpenIncrease">
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 7h7v7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            زيادة بنسبة
+                        </button>
+                    }
                 </div>
 
                 @if (_loading)
@@ -703,6 +710,167 @@
                         else
                         {
                             <span>تأكيد الحذف</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@* ══════════════ MODAL — زيادة بنسبة ══════════════ *@
+@if (_incOpen && CanManage)
+{
+    <div class="svc-modal-backdrop" @onclick="() => _incOpen = false"
+         role="dialog" aria-modal="true">
+        <div class="svc-modal dfr-inc-modal" @onclick:stopPropagation="true">
+
+            <div class="svc-modal-head">
+                <div class="svc-head-icon svc-icon-edit" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none"
+                         stroke="currentColor" stroke-width="2">
+                        <path d="M3 17l6-6 4 4 8-8" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M14 7h7v7" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <div class="svc-head-text">
+                    <div class="svc-head-title">زيادة بنسبة — نوالين السائقين</div>
+                    <div class="svc-head-sub">
+                        تُقفل القواعد السارية عشية تاريخ الزيادة، وتُفتح نظيراتها بالمبالغ المعدّلة من تاريخ الزيادة نفسه. الرحلات القائمة لا تتغير.
+                    </div>
+                </div>
+                <button class="svc-head-close" @onclick="() => _incOpen = false"
+                        aria-label="إغلاق" type="button">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
+                         stroke="currentColor" stroke-width="2.5">
+                        <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round"/>
+                    </svg>
+                </button>
+            </div>
+
+            @if (_incMsg is not null)
+            {
+                <div class="svc-banner svc-banner-err" role="alert">
+                    <span class="svc-banner-msg">@_incMsg</span>
+                    <button class="svc-banner-x" @onclick="() => _incMsg = null" type="button" aria-label="إخفاء">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
+                             stroke="currentColor" stroke-width="2">
+                            <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round"/>
+                        </svg>
+                    </button>
+                </div>
+            }
+
+            <div class="svc-modal-body">
+                <div class="svc-section">
+                    <div class="svc-grid">
+                        <div class="svc-field">
+                            <label class="svc-label" for="dfr-inc-percent">نسبة الزيادة % <span class="svc-req">*</span></label>
+                            <input id="dfr-inc-percent" type="number" step="0.01" class="svc-input"
+                                   value="@_incPercent" placeholder="مثال: 10"
+                                   @onchange="e => { _incPercent = DecN(e.Value); InvalidateIncPreview(); }" />
+                            <span class="dfr-inc-hint">نسبة واحدة على الكل — والسالبة تعني تخفيضًا</span>
+                        </div>
+                        <div class="svc-field">
+                            <label class="svc-label" for="dfr-inc-date">تاريخ الزيادة <span class="svc-req">*</span></label>
+                            <input id="dfr-inc-date" type="date" class="svc-input"
+                                   value="@_incDate"
+                                   @onchange="e => { _incDate = e.Value?.ToString() ?? string.Empty; InvalidateIncPreview(); }" />
+                            <span class="dfr-inc-hint">الجيل الجديد يسري من هذا التاريخ</span>
+                        </div>
+                    </div>
+
+                    <div class="dfr-inc-bar">
+                        <button type="button" class="dfr-inc-btn" @onclick="PreviewIncreaseAsync" disabled="@_incBusy">
+                            @(_incBusy ? "جاري التحميل..." : "معاينة الزيادة")
+                        </button>
+                        @if (_incPreview is not null)
+                        {
+                            <span class="dfr-inc-count">
+                                @_incPreview.RuleCount قاعدة ستُزاد ·
+                                يُقفل الجيل القديم في @_incPreview.ClosingDate
+                                ويسري الجديد من @_incPreview.EffectiveDate
+                            </span>
+                        }
+                    </div>
+
+                    @if (_incPreview is not null && _incPreview.ScheduledCount > 0)
+                    {
+                        <div class="dfr-inc-note">
+                            ملاحظة: @_incPreview.ScheduledCount قاعدة مجدولة بعد تاريخ الزيادة لن تُمس،
+                            والقواعد الجديدة تنتهي عشية بدايتها إن تطابقت الأبعاد.
+                        </div>
+                    }
+
+                    @if (_incPreview is not null && _incPreview.PlannedTripsCount > 0)
+                    {
+                        <div class="dfr-inc-warn" role="alert">
+                            <strong>تنبيه:</strong>
+                            توجد @_incPreview.PlannedTripsCount رحلة مخططة بتاريخ الزيادة أو بعده
+                            لم تُنجز بعد، وستحتفظ بنولونها القديم المحفوظ عليها — الزيادة لا تغيّرها.
+                            @if (_incPreview.PlannedTripNumbers.Any())
+                            {
+                                <span>منها: @string.Join("، ", _incPreview.PlannedTripNumbers)@(_incPreview.PlannedTripsCount > _incPreview.PlannedTripNumbers.Count ? " ..." : "")</span>
+                            }
+                        </div>
+                    }
+
+                    @if (_incPreview is not null)
+                    {
+                        <div class="dfr-inc-table-wrap">
+                            <table class="doc-table" aria-label="معاينة زيادة النوالين">
+                                <thead>
+                                    <tr>
+                                        <th scope="col" class="th-start">المسار</th>
+                                        <th scope="col">النولون الحالي</th>
+                                        <th scope="col">النولون الجديد</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var r in _incPreview.Rows)
+                                    {
+                                        <tr>
+                                            <td class="td-start">
+                                                <div class="doc-file-info">
+                                                    <span class="doc-file-title">@r.Route</span>
+                                                </div>
+                                            </td>
+                                            <td><span class="dfr-inc-old">@r.OldAmount.ToString("N2") ج.م</span></td>
+                                            <td>
+                                                <input type="number" min="0" step="0.01" class="svc-input dfr-inc-num"
+                                                       value="@r.NewAmount" aria-label="النولون الجديد"
+                                                       @onchange="e => { if (DecN(e.Value) is decimal v && v > 0) r.NewAmount = v; }" />
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <p class="dfr-inc-hint">المبالغ الجديدة مقربة لأقرب عشرة لأعلى، وأي مبلغ في الجدول قابل للتعديل يدويًا قبل الاعتماد — المنفّذ هو ما تراه هنا تمامًا.</p>
+                    }
+                    else
+                    {
+                        <p class="dfr-inc-hint">أدخل النسبة والتاريخ ثم اضغط «معاينة الزيادة» لمراجعة كل قاعدة قبل الاعتماد. لن يتغير أي مبلغ قبل اعتمادك.</p>
+                    }
+                </div>
+            </div>
+
+            <div class="svc-modal-foot">
+                <div class="svc-foot-left"></div>
+                <div class="svc-foot-right">
+                    <button class="svc-btn-cancel" @onclick="() => _incOpen = false" type="button">
+                        إلغاء
+                    </button>
+                    <button class="svc-btn-save" @onclick="ApplyIncreaseAsync"
+                            disabled="@(_incPreview is null || _incBusy)" type="button">
+                        @if (_incBusy)
+                        {
+                            <span class="svc-spinner"></span>
+                            <span>جاري التنفيذ...</span>
+                        }
+                        else
+                        {
+                            <span>اعتماد الزيادة</span>
                         }
                     </button>
                 </div>
@@ -1399,6 +1567,50 @@
     }
     .doc-status-filter { display: flex; align-items: center; }
     .doc-filter-select { border: 1px solid #d6e0ee; border-radius: 9px; padding: 8px 12px; font-size: 12px; font-weight: 700; color: #2c3e5d; background: #fff; font-family: inherit; cursor: pointer; }
+
+    /* ── زيادة بنسبة ── */
+    .dfr-inc-btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+        height: 38px; padding: 0 16px;
+        border: 1.5px solid rgba(255,128,21,.55); border-radius: 9px;
+        background: rgba(255,128,21,.08); color: #C25E08;
+        font-family: inherit; font-size: 12.5px; font-weight: 800;
+        cursor: pointer; white-space: nowrap; transition: all .15s;
+    }
+    .dfr-inc-btn:hover:not(:disabled) { background: rgba(255,128,21,.16); border-color: #FF8015; color: #A34E05; }
+    .dfr-inc-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    .svc-modal.dfr-inc-modal { max-width: 860px; }
+
+    .dfr-inc-bar {
+        display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+        margin-top: 18px;
+    }
+    .dfr-inc-count { font-size: 12px; font-weight: 800; color: #344258; line-height: 1.7; }
+    .dfr-inc-hint { font-size: 11px; color: #8595A8; line-height: 1.7; margin: 10px 0 0; }
+    .svc-field .dfr-inc-hint { margin-top: 0; }
+
+    .dfr-inc-note, .dfr-inc-warn {
+        margin-top: 12px; padding: 10px 12px;
+        border-radius: 10px; font-size: 11.5px; line-height: 1.8; font-weight: 700;
+    }
+    .dfr-inc-note {
+        border: 1px solid rgba(30,110,245,.25);
+        border-inline-start: 3px solid #1e6ef5;
+        background: rgba(30,110,245,.05); color: #33475B;
+    }
+    .dfr-inc-warn {
+        border: 1px solid rgba(232,163,23,.45);
+        border-inline-start: 3px solid #E8A317;
+        background: rgba(232,163,23,.09); color: #7A5510;
+    }
+
+    .dfr-inc-table-wrap {
+        overflow-x: auto; margin-top: 14px;
+        border: 1px solid #E3E9F0; border-radius: 11px;
+    }
+    .dfr-inc-old { font-weight: 700; color: #8595A8; white-space: nowrap; }
+    .svc-input.dfr-inc-num { width: 130px; text-align: center; margin-inline: auto; }
 </style>
 
 @code {
@@ -1425,6 +1637,13 @@
     private Form    _f = new();
     private Item?   _editItem;
     private Item?   _deleteItem;
+
+    /* ── زيادة بنسبة ── */
+    private bool    _incOpen, _incBusy;
+    private decimal? _incPercent;
+    private string  _incDate = "";
+    private string? _incMsg;
+    private IncPreview? _incPreview;
 
     public class Opt { public int Id { get; set; } public string Label { get; set; } = ""; }
 
@@ -1462,6 +1681,25 @@
         public int      Priority      { get; set; } = 100;
         public bool     IsActive      { get; set; } = true;
         public string?  Notes         { get; set; }
+    }
+
+    public class IncPreview
+    {
+        public string EffectiveDate { get; set; } = "";
+        public string ClosingDate { get; set; } = "";
+        public int RuleCount { get; set; }
+        public int ScheduledCount { get; set; }
+        public int PlannedTripsCount { get; set; }
+        public List<string> PlannedTripNumbers { get; set; } = new();
+        public List<IncRow> Rows { get; set; } = new();
+    }
+
+    public class IncRow
+    {
+        public int RuleId { get; set; }
+        public string Route { get; set; } = "";
+        public decimal OldAmount { get; set; }
+        public decimal NewAmount { get; set; }
     }
 
     private static string RouteOf(Item r)
@@ -1668,6 +1906,86 @@
             StateHasChanged();
         }
     }
+
+    /* ── زيادة بنسبة ── */
+
+    private void OpenIncrease()
+    {
+        _fabOpen = false;
+        _incPercent = null;
+        _incDate = DateTime.Now.ToString("yyyy-MM-dd");
+        _incPreview = null;
+        _incMsg = null;
+        _incOpen = true;
+        StateHasChanged();
+    }
+
+    /* أي تغيير في النسبة أو التاريخ يبطل المعاينة —
+       الاعتماد لا يعمل إلا على أرقام رآها المستخدم بعينه */
+    private void InvalidateIncPreview() => _incPreview = null;
+
+    private object IncPayload() => new
+    {
+        percent = _incPercent ?? 0,
+        effectiveDate = _incDate,
+        /* كل مبالغ المعاينة كما هي بعد أي تعديل يدوي — المنفّذ يطابق المعروض */
+        overrides = _incPreview?.Rows.Select(r => new
+        {
+            ruleId = r.RuleId, newAmount = r.NewAmount
+        }).ToList()
+    };
+
+    private async Task PreviewIncreaseAsync()
+    {
+        if (_incBusy) return;
+        if (_incPercent is null || _incPercent == 0) { _incMsg = "أدخل نسبة الزيادة أولًا"; return; }
+        if (string.IsNullOrWhiteSpace(_incDate)) { _incMsg = "حدد تاريخ الزيادة"; return; }
+
+        _incBusy = true; _incMsg = null;
+        StateHasChanged();
+        try
+        {
+            var res = await Http.PostAsJsonAsync("api/driver-freight-rules/increase-preview", IncPayload());
+            if (!res.IsSuccessStatusCode)
+            {
+                _incPreview = null;
+                _incMsg = await MsgOf(res);
+                return;
+            }
+            _incPreview = await res.Content.ReadFromJsonAsync<IncPreview>();
+        }
+        catch (Exception ex) { _incMsg = "فشل تحميل المعاينة: " + ex.Message; }
+        finally { _incBusy = false; StateHasChanged(); }
+    }
+
+    private async Task ApplyIncreaseAsync()
+    {
+        if (_incBusy || _incPreview is null) return;
+
+        _incBusy = true; _incMsg = null;
+        StateHasChanged();
+        try
+        {
+            var res = await Http.PostAsJsonAsync("api/driver-freight-rules/increase-apply", IncPayload());
+            var msg = await MsgOf(res);
+            if (res.IsSuccessStatusCode)
+            {
+                _incOpen = false;
+                _incPreview = null;
+                Snackbar.Add(msg, Severity.Success);
+                await LoadAsync();
+            }
+            else
+            {
+                _incMsg = msg;
+            }
+        }
+        catch (Exception ex) { _incMsg = "فشل تطبيق الزيادة: " + ex.Message; }
+        finally { _incBusy = false; StateHasChanged(); }
+    }
+
+    private static decimal? DecN(object? v) =>
+        decimal.TryParse(v?.ToString(), out var n) ? n : null;
 
     private static async Task<string> MsgOf(HttpResponseMessage res)
     {

@@ -412,6 +412,31 @@
                                             بيحدد ميعاد استحقاق فاتورة المورد
                                         </div>
                                     </div>
+                                    @* الرصيد الافتتاحي (السابق): قيمة مطلقة + اتجاه + تاريخ سريان — مرآة العميل باتجاه المورد *@
+                                    <div class="spf-field">
+                                        <label class="spf-label" for="supOpeningAmount">الرصيد الافتتاحي (السابق)</label>
+                                        <div class="spf-input-group">
+                                            <span class="spf-prefix" aria-hidden="true">ج.م</span>
+                                            <input id="supOpeningAmount" class="spf-input with-prefix" type="number" min="0" step="0.01"
+                                                   value="@_f.OpeningAmount" placeholder="0.00"
+                                                   @onchange="e => _f.OpeningAmount = ParseAmount(e.Value)" />
+                                        </div>
+                                        <div class="spf-hint">رصيد المورد قبل بدء العمل على النظام — يدخل في كشف الحساب والمستحق وأعمار الديون</div>
+                                    </div>
+
+                                    <div class="spf-field">
+                                        <label class="spf-label" for="supOpeningDirection">اتجاه الرصيد الافتتاحي</label>
+                                        <select id="supOpeningDirection" class="spf-input spf-select" @bind="_f.OpeningDirection">
+                                            <option value="Owed">له عندنا (مستحق له)</option>
+                                            <option value="Advance">عليه لنا (دفعة مقدمة)</option>
+                                        </select>
+                                    </div>
+
+                                    <div class="spf-field">
+                                        <label class="spf-label" for="supOpeningDate">الرصيد كما في تاريخ</label>
+                                        <input id="supOpeningDate" class="spf-input" type="date" value="@_f.OpeningDate"
+                                               @onchange="e => _f.OpeningDate = e.Value?.ToString()" />
+                                    </div>
 
                                 </div>
 
@@ -867,6 +892,14 @@
         public string? Email         { get; set; }
         public string? Address       { get; set; }
         public int?    PaymentTermId { get; set; }
+        /* الرصيد الافتتاحي: قيمة مطلقة + اتجاه + تاريخ — يُركَّب موقعًا عند الإرسال */
+        public decimal OpeningAmount    { get; set; }
+        public string  OpeningDirection { get; set; } = "Owed";
+        public string? OpeningDate      { get; set; }
+        public decimal OpeningBalance => OpeningAmount <= 0 ? 0m
+            : (OpeningDirection == "Advance" ? -OpeningAmount : OpeningAmount);
+        public string? OpeningBalanceDate => OpeningAmount <= 0 || string.IsNullOrWhiteSpace(OpeningDate)
+            ? null : OpeningDate;
     }
 
     public class Detail
@@ -882,6 +915,8 @@
         public string? Address       { get; set; }
         public int?    PaymentTermId { get; set; }
         public bool    IsActive      { get; set; }
+        public decimal OpeningBalance     { get; set; }
+        public string? OpeningBalanceDate { get; set; }
     }
 
     /* ── Init ── */
@@ -916,7 +951,10 @@
             Phone         = d.Phone,
             Email         = d.Email,
             Address       = d.Address,
-            PaymentTermId = d.PaymentTermId
+            PaymentTermId = d.PaymentTermId,
+            OpeningAmount    = Math.Abs(d.OpeningBalance),
+            OpeningDirection = d.OpeningBalance < 0 ? "Advance" : "Owed",
+            OpeningDate      = d.OpeningBalanceDate
         };
     }
 
@@ -944,6 +982,10 @@
         catch (Exception ex) { _ok = false; _msg = "فشل: " + ex.Message; }
         finally { _saving = false; }
     }
+
+    private static decimal ParseAmount(object? v) =>
+        decimal.TryParse(v?.ToString(), System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out var d) && d > 0 ? d : 0m;
 
     private void GoBack() => Nav.NavigateTo("/suppliers");
 

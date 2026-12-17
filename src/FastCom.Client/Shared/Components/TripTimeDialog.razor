@@ -1,0 +1,61 @@
+@* حوار تأكيد تاريخ بدء/إنهاء الرحلة — التاريخ مملوء بالمخطط (للبدء)
+   أو بالآن (للإنهاء) وقابل للتعديل، حتى لا يُسجل وقت ضغط الزر
+   بدل التاريخ الفعلي للرحلة. *@
+@if (Visible)
+{
+    <div class="ttd-backdrop" @onclick="Cancel" role="dialog" aria-modal="true" aria-label="@Title">
+        <div class="ttd-modal" @onclick:stopPropagation="true">
+            <div class="ttd-title">@Title</div>
+            @if (!string.IsNullOrWhiteSpace(Subtitle))
+            { <div class="ttd-sub">@Subtitle</div> }
+            <label class="ttd-label">@FieldLabel</label>
+            <input type="datetime-local" class="ttd-input" value="@_value"
+                   @onchange="e => _value = e.Value?.ToString()" />
+            <div class="ttd-hint">عدّل التاريخ إن وقع الحدث في يوم آخر غير المعروض.</div>
+            <div class="ttd-foot">
+                <button type="button" class="ttd-cancel" @onclick="Cancel">إلغاء</button>
+                <button type="button" class="ttd-confirm" disabled="@Busy" @onclick="Confirm">@ConfirmText</button>
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .ttd-backdrop{position:fixed;inset:0;background:rgba(10,27,59,.55);z-index:1400;display:flex;align-items:center;justify-content:center;padding:16px}
+    .ttd-modal{background:#fff;border-radius:16px;padding:22px;width:100%;max-width:380px;box-shadow:0 18px 50px rgba(10,27,59,.35);font-family:Cairo,sans-serif}
+    .ttd-title{font-size:18px;font-weight:800;color:#0A1B3B}
+    .ttd-sub{font-size:13px;color:#5B6B85;margin-top:4px}
+    .ttd-label{display:block;font-size:13px;font-weight:700;color:#0A1B3B;margin:16px 0 6px}
+    .ttd-input{width:100%;box-sizing:border-box;padding:10px 12px;border:1.5px solid #D5DEEE;border-radius:10px;font-family:Cairo,sans-serif;font-size:15px}
+    .ttd-input:focus{outline:none;border-color:#0B56DF}
+    .ttd-hint{font-size:12px;color:#8494AD;margin-top:6px}
+    .ttd-foot{display:flex;gap:10px;margin-top:20px}
+    .ttd-cancel{flex:1;padding:11px;border:1.5px solid #D5DEEE;background:#fff;border-radius:10px;font-family:Cairo,sans-serif;font-weight:700;color:#5B6B85;cursor:pointer}
+    .ttd-confirm{flex:2;padding:11px;border:none;background:#FF8015;color:#fff;border-radius:10px;font-family:Cairo,sans-serif;font-weight:800;cursor:pointer}
+    .ttd-confirm:disabled{opacity:.6;cursor:wait}
+</style>
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public string FieldLabel { get; set; } = "التاريخ والوقت";
+    [Parameter] public string ConfirmText { get; set; } = "تأكيد";
+    [Parameter] public DateTime Initial { get; set; } = DateTime.Now;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<string?> OnConfirm { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private string? _value;
+    private bool _wasVisible;
+
+    protected override void OnParametersSet()
+    {
+        if (Visible && !_wasVisible)
+            _value = Initial.ToString("yyyy-MM-ddTHH:mm");
+        _wasVisible = Visible;
+    }
+
+    private async Task Confirm() => await OnConfirm.InvokeAsync(_value);
+    private async Task Cancel() => await OnCancel.InvokeAsync();
+}

@@ -946,9 +946,9 @@
                                                     @if (ln.Trip.TripId is not null && ln.Trip.Status is not "Completed" and not "Closed" and not "Cancelled")
                                                     {
                                                         @if (ln.Trip.Status is "Planned" or "Assigned")
-                                                        { <button type="button" class="rf-btn rf-btn-go" @onclick="() => StartExistingTripAsync(LineTripRef(ln))">بدء الرحلة</button> }
+                                                        { <button type="button" class="rf-btn rf-btn-go" @onclick="() => AskTripTime(LineTripRef(ln), true)">بدء الرحلة</button> }
                                                         @if (ln.Trip.Status is "InTransit" or "Started" or "DriverReceived")
-                                                        { <button type="button" class="rf-btn rf-btn-go" @onclick="() => CompleteExistingTripAsync(LineTripRef(ln))">إنهاء الرحلة</button> }
+                                                        { <button type="button" class="rf-btn rf-btn-go" @onclick="() => AskTripTime(LineTripRef(ln), false)">إنهاء الرحلة</button> }
                                                         <button type="button" class="rf-btn rf-btn-danger" @onclick="() => RemoveTripAsync(LineTripRef(ln))">إلغاء الرحلة</button>
                                                     }
                                                 </div>
@@ -1037,6 +1037,15 @@
         </div>
     }
 </div>
+
+<TripTimeDialog Visible="@(_tripTimeFor is not null)"
+                Title="@(_tripTimeStart ? "بدء الرحلة" : "إنهاء الرحلة")"
+                Subtitle="@(_tripTimeFor is null ? null : $"رحلة {_tripTimeFor.TripNumber}")"
+                FieldLabel="@(_tripTimeStart ? "تاريخ ووقت بدء الرحلة" : "تاريخ ووقت إنهاء الرحلة")"
+                ConfirmText="@(_tripTimeStart ? "تأكيد البدء" : "تأكيد الإنهاء")"
+                Initial="@(_tripTimeStart ? (_tripTimeFor?.PlannedStartAt ?? DateTime.Now) : DateTime.Now)"
+                OnConfirm="ConfirmTripTimeAsync"
+                OnCancel="() => _tripTimeFor = null" />
 
 @code {
     [Parameter] public long? OperationId { get; set; }
@@ -1810,22 +1819,37 @@
     private void PickExistingDriver(ExistingTrip t, PairOpt d) { t.DriverId = d.Id; t.DriverSearch = d.Label; t.DriverTouched = false; t.ShowDrivers = false; var dr = _driverPairs.FirstOrDefault(x => x.Id == t.DriverId); if (dr is not null) { var cur = _vehiclePairs.FirstOrDefault(x => x.Id == t.VehicleId); if (cur is null || !SameSource(cur, dr)) { var m = _vehiclePairs.Where(v => SameSource(v, dr)).ToList(); if (m.Count == 1) t.VehicleId = m[0].Id; } } if (t.VehicleId > 0) { t.VehicleTouched = false; t.VehicleSearch = ""; t.VehiclePlate = _vehiclePairs.FirstOrDefault(v => v.Id == t.VehicleId)?.Label ?? t.VehiclePlate; } t.DriverName = d.Label; }
     private void PickExistingVehicle(ExistingTrip t, PairOpt v) { t.VehicleId = v.Id; t.VehicleSearch = v.Label; t.VehicleTouched = false; t.ShowVehicles = false; var cur = _driverPairs.FirstOrDefault(x => x.Id == t.DriverId); if (cur is null || !SameSource(cur, v)) { if (v.DefaultDriverId is int dd && _driverPairs.Any(d => d.Id == dd)) t.DriverId = dd; else { var m = _driverPairs.Where(d => SameSource(d, v)).ToList(); if (m.Count == 1) t.DriverId = m[0].Id; } } if (t.DriverId > 0) { t.DriverTouched = false; t.DriverSearch = ""; t.DriverName = _driverPairs.FirstOrDefault(d => d.Id == t.DriverId)?.Label ?? t.DriverName; } t.VehiclePlate = v.Label; }
 
-    private async Task StartExistingTripAsync(ExistingTrip t)
+    private ExistingTrip? _tripTimeFor;
+    private bool _tripTimeStart;
+
+    /* تأكيد التاريخ قبل التنفيذ: البدء مملوء بالمخطط، والإنهاء بالآن */
+    private void AskTripTime(ExistingTrip t, bool start)
+    { _tripTimeFor = t; _tripTimeStart = start; }
+
+    private async Task ConfirmTripTimeAsync(string? when)
+    {
+        var t = _tripTimeFor; _tripTimeFor = null;
+        if (t is null) return;
+        if (_tripTimeStart) await StartExistingTripAsync(t, when);
+        else await CompleteExistingTripAsync(t, when);
+    }
+
+    private async Task StartExistingTripAsync(ExistingTrip t, string? when)
     {
         try
         {
-            var res = await Http.PostAsJsonAsync($"api/trips/{t.TripId}/start", new { actualStartAt = (string?)null, startOdometer = (string?)null });
+            var res = await Http.PostAsJsonAsync($"api/trips/{t.TripId}/start", new { actualStartAt = when, startOdometer = (string?)null });
             Snackbar.Add(await MsgOf(res), res.IsSuccessStatusCode ? Severity.Success : Severity.Error);
             if (res.IsSuccessStatusCode && OperationId is not null) { _existingTrips = await SafeGetList<ExistingTrip>($"api/operations/{OperationId}/trips"); MapTripsToLines(); }
         }
         catch (Exception ex) { Snackbar.Add("فشل بدء الرحلة: " + ex.Message, Severity.Error); }
     }
 
-    private async Task CompleteExistingTripAsync(ExistingTrip t)
+    private async Task CompleteExistingTripAsync(ExistingTrip t, string? when)
     {
         try
         {
-            var res = await Http.PostAsJsonAsync($"api/trips/{t.TripId}/complete", new { actualEndAt = (string?)null, endOdometer = (string?)null });
+            var res = await Http.PostAsJsonAsync($"api/trips/{t.TripId}/complete", new { actualEndAt = when, endOdometer = (string?)null });
             Snackbar.Add(await MsgOf(res), res.IsSuccessStatusCode ? Severity.Success : Severity.Error);
             if (res.IsSuccessStatusCode && OperationId is not null) { _existingTrips = await SafeGetList<ExistingTrip>($"api/operations/{OperationId}/trips"); MapTripsToLines(); }
         }
