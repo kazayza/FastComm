@@ -798,7 +798,10 @@ public class CustodiesController : ControllerBase
            الربط بيحصل من شاشة العهدة (أو من تعديل المصروف) قبل التقديم. */
         if (IsGeneralOps(c))
         {
+            /* النثرية وحدها معفاة من الربط (نموذج المالك 2026-12-17):
+               تُصرف من العهدة كالإداري، بلا عملية ولا سيارة. */
             var unlinked = await _db.Expenses.AsNoTracking()
+                .Where(PettyExpense.NotPetty)
                 .CountAsync(e => e.CustodyId == id && !e.IsDeleted && e.Status != "Cancelled"
                                  && e.OperationId == null
                                  && !(e.ExpenseType.IsFreightAdvance && e.TripId != null), ct);

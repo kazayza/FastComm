@@ -136,6 +136,84 @@
         @* ── Toolbar ── *@
         <div class="pay-toolbar">
 
+            <div class="va-filter-wrap">
+                <svg class="va-filter-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="1" y="3" width="15" height="13" rx="2"/>
+                    <path d="M16 8h4l3 3v5h-7V8z"/>
+                    <circle cx="5.5" cy="18.5" r="2.5"/>
+                    <circle cx="18.5" cy="18.5" r="2.5"/>
+                </svg>
+                <input type="text" class="va-filter-select va-filter-input"
+                       value="@_vehSearch"
+                       @oninput="OnVehSearchInput" @onfocus="() => _vehDdOpen = true" @onblur="() => _vehDdOpen = false"
+                       placeholder="اختر المركبة — ابحث برقم السيارة أو السائق أو المورد..." />
+                @if (_selectedVehicleId > 0 || !string.IsNullOrEmpty(_vehSearch))
+                {
+                    <button type="button" class="va-clear-btn" @onmousedown="ClearVehicle" title="مسح اختيار المركبة">✕</button>
+                }
+                @if (ShowVehDropdown)
+                {
+                    <div class="va-dd">
+                        @foreach (var v in VehMatches.Take(12))
+                        {
+                            <div class="va-dd-item" @onmousedown="() => PickVehicle(v)">
+                                <div class="va-dd-main">@v.PlateNumber <span class="va-dd-type">@v.VehicleType</span></div>
+                                @if (!string.IsNullOrWhiteSpace(VehicleSub(v)))
+                                {
+                                    <div class="va-dd-sub">@VehicleSub(v)</div>
+                                }
+                            </div>
+                        }
+                        @if (VehMatches.Count > 12)
+                        {
+                            <div class="va-dd-more">توجد @VehMatches.Count مركبة مطابقة — حدّد البحث أكثر للوصول إلى مركبة بعينها</div>
+                        }
+                    </div>
+                }
+                else if (_vehDdOpen && !string.IsNullOrWhiteSpace(_vehSearch) && VehMatches.Count == 0)
+                {
+                    <div class="va-dd"><div class="va-dd-empty">لا توجد مركبات مطابقة لهذا البحث</div></div>
+                }
+            </div>
+
+            <div class="va-filter-wrap">
+                <svg class="va-filter-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/>
+                    <circle cx="9" cy="7" r="4"/>
+                    <path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>
+                </svg>
+                <input type="text" class="va-filter-select va-filter-input"
+                       value="@_supSearch"
+                       @oninput="OnSupSearchInput" @onfocus="() => _supDdOpen = true" @onblur="() => _supDdOpen = false"
+                       placeholder="كشف مجمع بالمورد — ابحث باسم المورد..."
+                       title="كشف مجمع لكل مركبات المورد المالك" />
+                @if (_selectedSupplierId > 0 || !string.IsNullOrEmpty(_supSearch))
+                {
+                    <button type="button" class="va-clear-btn" @onmousedown="ClearSupplier" title="مسح اختيار المورد">✕</button>
+                }
+                @if (ShowSupDropdown)
+                {
+                    <div class="va-dd">
+                        @foreach (var sp in SupMatches.Take(12))
+                        {
+                            <div class="va-dd-item" @onmousedown="() => PickSupplier(sp)">
+                                <div class="va-dd-main">@sp.Label</div>
+                                <div class="va-dd-sub">كشف مجمع لكل مركبات هذا المورد</div>
+                            </div>
+                        }
+                        @if (SupMatches.Count > 12)
+                        {
+                            <div class="va-dd-more">يوجد @SupMatches.Count مورد مطابق — حدّد البحث أكثر</div>
+                        }
+                    </div>
+                }
+                else if (_supDdOpen && !string.IsNullOrWhiteSpace(_supSearch) && SupMatches.Count == 0)
+                {
+                    <div class="va-dd"><div class="va-dd-empty">لا يوجد مورد مطابق لهذا البحث</div></div>
+                }
+            </div>
+
+
             @* الفترة: من تاريخ / إلى تاريخ (لا شهر) — الافتراضي الشهر الحالي *@
             <div class="va-period">
                 <div class="va-period-presets">
@@ -303,10 +381,35 @@
                                     @if (!string.IsNullOrWhiteSpace(l.Ref))
                                     {
                                         <div class="va-ref-stack">
-                                            <span class="va-ref-chip">@l.Ref</span>
+                                            @if (l.TripId is not null)
+                                            {
+                                                <a class="va-ref-chip va-ref-link" href="@($"/trips/new/{l.TripId}")" target="_blank" rel="noopener" title="فتح الرحلة في صفحة جديدة">@l.Ref</a>
+                                            }
+                                            else
+                                            {
+                                                <span class="va-ref-chip">@l.Ref</span>
+                                            }
                                             @if (!string.IsNullOrWhiteSpace(l.SubRef))
                                             {
-                                                <span class="va-ref-chip ref-booking" title="الحجز التابع له">@l.SubRef</span>
+                                                @if (l.OperationId is not null)
+                                                {
+                                                    <a class="va-ref-chip ref-booking va-ref-link" href="@($"/transport-requests/new/{l.OperationId}")" target="_blank" rel="noopener" title="فتح طلب النقل والحجز في صفحة جديدة">@l.SubRef</a>
+                                                }
+                                                else
+                                                {
+                                                    <span class="va-ref-chip ref-booking" title="الحجز التابع له">@l.SubRef</span>
+                                                }
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(l.BookingRef) && l.BookingRef != l.SubRef)
+                                            {
+                                                @if (l.OperationId is not null)
+                                                {
+                                                    <a class="va-ref-chip ref-agent va-ref-link" href="@($"/transport-requests/new/{l.OperationId}")" target="_blank" rel="noopener" title="مرجع الحجز المُدخل — فتح طلب النقل والحجز في صفحة جديدة">@l.BookingRef</a>
+                                                }
+                                                else
+                                                {
+                                                    <span class="va-ref-chip ref-agent" title="مرجع الحجز المُدخل">@l.BookingRef</span>
+                                                }
                                             }
                                         </div>
                                     }
@@ -684,7 +787,7 @@
     .pay-card { background: var(--fc-card); border: 1px solid var(--fc-border); border-radius: var(--fc-radius); box-shadow: 0 2px 6px rgba(15,41,82,.04), 0 10px 30px rgba(15,41,82,.06); overflow: hidden; }
 
     /* ── Toolbar ── */
-    .pay-toolbar { display: flex; align-items: center; gap: 12px; padding: 14px 18px; background: linear-gradient(180deg, #fff 0%, #fafbfd 100%); border-bottom: 1px solid #edf1f7; flex-wrap: wrap; }
+    .pay-toolbar { display: flex; align-items: flex-end; gap: 10px; padding: 14px 18px; background: linear-gradient(180deg, #fff 0%, #fafbfd 100%); border-bottom: 1px solid #edf1f7; flex-wrap: wrap; }
 
     .va-filter-wrap {
         position: relative; display: flex; align-items: center;
@@ -701,9 +804,9 @@
     }
     .va-filter-select:focus { border-color: var(--fc-blue); box-shadow: 0 0 0 3px rgba(30,110,245,.10); }
     .va-filter-input { cursor: text; }
-    .va-period { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .va-period { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
     .va-period-presets { display: flex; gap: 6px; flex-wrap: wrap; }
-    .va-preset { height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid #d8e2f0; background: #fafcff; color: #344258; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: all .12s; }
+    .va-preset { height: 42px; padding: 0 14px; border-radius: 999px; border: 1px solid #d8e2f0; background: #fafcff; color: #344258; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: all .12s; }
     .va-preset:hover { border-color: var(--fc-blue); color: var(--fc-blue); }
     .va-preset.active { background: var(--fc-blue); border-color: var(--fc-blue); color: #fff; }
     .va-period-fields { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
@@ -747,7 +850,7 @@
     }
 
     .pay-results-badge {
-        display: flex; align-items: center; gap: 5px;
+        display: flex; align-items: center; gap: 5px; height: 42px;
         margin-right: auto; font-size: 10.5px; color: #8899ae; font-weight: 600; white-space: nowrap;
     }
     .pay-results-badge strong { color: #5a6e88; }
@@ -835,6 +938,10 @@
     }
     .va-ref-stack { display: flex; flex-direction: column; gap: 3px; align-items: center; }
     .va-ref-chip.ref-booking { background: #eef6ff; color: var(--fc-blue); border-color: #cfe3fb; }
+    .va-ref-chip.ref-agent { background: #fff7ec; color: #b45309; border-color: #f3ddba; }
+    a.va-ref-link { text-decoration: none; cursor: pointer; }
+    a.va-ref-link:hover { filter: brightness(.96); text-decoration: underline; }
+    @@media print { a.va-ref-link { color: inherit; text-decoration: none; } .va-period, .pay-results-badge { display: none !important; } }
 
     /* ── #105 إلغاء دفعة نولون ── */
     .va-void-btn {
@@ -1017,7 +1124,8 @@
         try { _suppliers = await Http.GetFromJsonAsync<List<SupOpt>>("api/options/suppliers") ?? new(); }
         catch { _suppliers = new(); }
 
-        _selectedVehicleId = VehicleId > 0 ? VehicleId : (_vehicles.FirstOrDefault()?.VehicleId ?? 0);
+        /* لا اختيار افتراضي: تفتح الشاشة فارغة حتى يختار المستخدم مركبة أو موردًا، إلا بمعامل تنقل صريح */
+        _selectedVehicleId = VehicleId > 0 ? VehicleId : 0;
         var sel = _vehicles.FirstOrDefault(v => v.VehicleId == _selectedVehicleId);
         if (sel is not null) _vehSearch = sel.PlateNumber;
         if (_selectedVehicleId > 0) await LoadAsync();
@@ -1437,9 +1545,12 @@
         "CustodyFreight" => "نولون نقلة",
         "CustodyRoad" => "مصاريف طريق",
         "Custody" => "عهدة نقدية",
+        "OpsAdvance" => "عهدة تشغيل",
+        "VehicleExpense" => "مصروف سيارة",
+        "FreightPayment" => "دفعة نولون",
         "Expense" => "مصروف تشغيلي",
         "Payment" => "دفعة سداد",
-        _ => k
+        _ => "حركة مالية"
     };
 
     private static string Money(decimal v) => v.ToString("N2");
@@ -1467,6 +1578,9 @@
         public string? Plate  { get; set; }
         public string? Dest   { get; set; }
         public string? Driver { get; set; }
+        public string? BookingRef { get; set; }
+        public long? TripId { get; set; }
+        public long? OperationId { get; set; }
     }
 
     public class VehicleOpt

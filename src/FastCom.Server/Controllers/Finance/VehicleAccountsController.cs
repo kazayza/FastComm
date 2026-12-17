@@ -32,7 +32,8 @@ public class VehicleAccountsController : ControllerBase
 
     public record StmtLine(DateTime Date, string Kind, string Ref, string? Description,
         decimal Debit, decimal Credit, decimal Balance, string? SubRef = null,
-        string? Plate = null, string? Dest = null, string? Driver = null);
+        string? Plate = null, string? Dest = null, string? Driver = null,
+        string? BookingRef = null, long? TripId = null, long? OperationId = null);
 
     public record SupplierStmtOut(string SupplierName, int VehicleCount, decimal Opening,
         List<StmtLine> Lines, decimal TotalDebit, decimal TotalCredit, decimal Closing);
@@ -138,7 +139,7 @@ public class VehicleAccountsController : ControllerBase
             ws.Cell(r, 2).Value = KindAr(l.Kind);
             ws.Cell(r, 3).Value = l.Dest;
             ws.Cell(r, 4).Value = l.Driver;
-            ws.Cell(r, 5).Value = string.IsNullOrWhiteSpace(l.SubRef) ? l.Ref : l.Ref + "\n" + l.SubRef;
+            ws.Cell(r, 5).Value = RefText(l);
             ws.Cell(r, 5).Style.Alignment.WrapText = true;
             ws.Cell(r, 6).Value = l.Description;
             ws.Cell(r, 7).Value = l.Debit;
@@ -163,14 +164,23 @@ public class VehicleAccountsController : ControllerBase
             $"vehicle-account-{vehicle.VehicleCode}-{DateTime.Today:yyyyMM}.xlsx");
     }
 
+    /* المرجع نصيًا للإكسيل: رقم الرحلة/المستند، ثم رقم الحجز، ثم مرجع الحجز المُدخل */
+    private static string RefText(StmtLine l) => string.Join("\n",
+        new[] { l.Ref, l.SubRef,
+                string.IsNullOrWhiteSpace(l.BookingRef) || l.BookingRef == l.SubRef ? null : l.BookingRef }
+            .Where(x => !string.IsNullOrWhiteSpace(x)));
+
     private static string KindAr(string k) => k switch
     {
         "Freight"        => "نولون النقله",
         "CustodyFreight" => "نولون نقلة",
         "CustodyRoad"    => "مصاريف طريق (عهدة)",
+        "OpsAdvance"     => "عهدة تشغيل",
+        "VehicleExpense" => "مصروف سيارة",
+        "FreightPayment" => "دفعة نولون",
         "Expense"        => "مصروف",
         "Payment"        => "دفعة",
-        _ => k
+        _ => "حركة مالية"
     };
 
     /// <summary>🔴 #36 — بناء الكشف: العهد بتتقسم حسب نوعها، والنولون ما بيتعدش مرتين مع السلفة.</summary>
@@ -204,11 +214,19 @@ public class VehicleAccountsController : ControllerBase
             .Select(t => new
             {
                 Date = (t.PlannedStartAt ?? t.ActualStartAt ?? t.ActualEndAt)!.Value,
-                t.TripNumber,
+                t.TripId, t.TripNumber,
                 Freight = (decimal?)(t.FreightAmount ?? 0m),
                 BookingNumber = _db.TripOperations
                     .Where(x => x.TripId == t.TripId && x.Operation != null && x.Operation.Booking != null)
                     .Select(x => x.Operation!.Booking!.BookingNumber)
+                    .FirstOrDefault(),
+                BookingRef = _db.TripOperations
+                    .Where(x => x.TripId == t.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingReference)
+                    .FirstOrDefault(),
+                OperationId = _db.TripOperations
+                    .Where(x => x.TripId == t.TripId)
+                    .Select(x => (long?)x.OperationId)
                     .FirstOrDefault(),
                 Dest   = t.Destination != null ? t.Destination.NameAr : null,
                 Driver = t.Driver != null ? t.Driver.FullName : null
@@ -226,10 +244,18 @@ public class VehicleAccountsController : ControllerBase
             {
                 c.CustodyDate, c.CustodyNumber, c.AllocationType,
                 Net = c.AmountIssued - c.AmountReturned,
-                TripNumber = c.Trip!.TripNumber,
+                c.TripId, TripNumber = c.Trip!.TripNumber,
                 BookingNumber = _db.TripOperations
                     .Where(x => x.TripId == c.TripId && x.Operation != null && x.Operation.Booking != null)
                     .Select(x => x.Operation!.Booking!.BookingNumber)
+                    .FirstOrDefault(),
+                BookingRef = _db.TripOperations
+                    .Where(x => x.TripId == c.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingReference)
+                    .FirstOrDefault(),
+                OperationId = _db.TripOperations
+                    .Where(x => x.TripId == c.TripId)
+                    .Select(x => (long?)x.OperationId)
                     .FirstOrDefault(),
                 Dest   = c.Trip.Destination != null ? c.Trip.Destination.NameAr : null,
                 Driver = c.Trip.Driver != null ? c.Trip.Driver.FullName : null
@@ -238,6 +264,7 @@ public class VehicleAccountsController : ControllerBase
 
         /* ── سلف نولون من عهد تشغيل: سطر لكل مصروف بتاريخه ── */
         var opsAdvances = await _db.Expenses.AsNoTracking()
+            .Where(PettyExpense.NotPetty)
             .Where(e => !e.IsDeleted && e.CustodyId != null &&
                         e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled" &&
                         e.Trip != null && !e.Trip.IsDeleted && e.Trip.VehicleId == vehicleId &&
@@ -246,10 +273,18 @@ public class VehicleAccountsController : ControllerBase
             .Select(e => new
             {
                 e.ExpenseDate, e.ExpenseNumber, e.Amount,
-                TripNumber = e.Trip!.TripNumber,
+                e.TripId, TripNumber = e.Trip!.TripNumber,
                 BookingNumber = _db.TripOperations
                     .Where(x => x.TripId == e.TripId && x.Operation != null && x.Operation.Booking != null)
                     .Select(x => x.Operation!.Booking!.BookingNumber)
+                    .FirstOrDefault(),
+                BookingRef = _db.TripOperations
+                    .Where(x => x.TripId == e.TripId && x.Operation != null && x.Operation.Booking != null)
+                    .Select(x => x.Operation!.Booking!.BookingReference)
+                    .FirstOrDefault(),
+                OperationId = _db.TripOperations
+                    .Where(x => x.TripId == e.TripId)
+                    .Select(x => (long?)x.OperationId)
                     .FirstOrDefault(),
                 Dest   = e.Trip.Destination != null ? e.Trip.Destination.NameAr : null,
                 Driver = e.Trip.Driver != null ? e.Trip.Driver.FullName : null
@@ -258,6 +293,8 @@ public class VehicleAccountsController : ControllerBase
 
         /* ── المصروفات في الفترة ── */
         var expenses = await _db.Expenses.AsNoTracking()
+            // النثرية لا تظهر في كشف السيارة أصلًا (نموذج المالك)، ولو على سجل قديم رابط سيارة
+            .Where(PettyExpense.NotPetty)
             // مصروفات العهدة (CustodyId != null) مستثناة — فلوسها اتخصمت وقت صرف العهدة نفسها
             .Where(e => !e.IsDeleted && e.VehicleId == vehicleId && e.CustodyId == null &&
                         e.ExpenseDate >= start && e.ExpenseDate < end &&
@@ -297,7 +334,7 @@ public class VehicleAccountsController : ControllerBase
             /* 🔴 النولون بيتحسب **كامل دايمًا** بتاريخ الرحلة المُدخل،
                والسلف بتتخصم بسطورها المستقلة بتواريخها. */
             if (t.Freight is > 0)
-                lines.Add(new StmtLine(t.Date, "Freight", t.TripNumber, "نولون النقله (أجرة السائق)", t.Freight.Value, 0, 0, t.BookingNumber, Dest: t.Dest, Driver: t.Driver));
+                lines.Add(new StmtLine(t.Date, "Freight", t.TripNumber, "نولون النقله (أجرة السائق)", t.Freight.Value, 0, 0, t.BookingNumber, Dest: t.Dest, Driver: t.Driver, BookingRef: t.BookingRef, TripId: t.TripId, OperationId: t.OperationId));
         }
 
         foreach (var c in custodies)
@@ -310,14 +347,14 @@ public class VehicleAccountsController : ControllerBase
                 c.CustodyNumber,
                 (isFreight ? "سلفة نولون (من عهدة السائق)" : "مصاريف طريق (من عهدة السائق)") + $" — رحلة {c.TripNumber}",
                 c.Net < 0 ? -c.Net : 0, c.Net > 0 ? c.Net : 0, 0,
-                c.BookingNumber, Dest: c.Dest, Driver: c.Driver));
+                c.BookingNumber, Dest: c.Dest, Driver: c.Driver, BookingRef: c.BookingRef, TripId: c.TripId, OperationId: c.OperationId));
         }
 
         foreach (var a in opsAdvances)
             if (a.Amount > 0)
                 lines.Add(new StmtLine(a.ExpenseDate, "OpsAdvance", a.ExpenseNumber,
                     $"سلفة نولون (من عهدة تشغيل) — رحلة {a.TripNumber}", 0, a.Amount, 0,
-                    a.BookingNumber, Dest: a.Dest, Driver: a.Driver));
+                    a.BookingNumber, Dest: a.Dest, Driver: a.Driver, BookingRef: a.BookingRef, TripId: a.TripId, OperationId: a.OperationId));
 
         foreach (var e in expenses)
             lines.Add(new StmtLine(e.ExpenseDate, "Expense", e.ExpenseNumber,
@@ -448,7 +485,7 @@ public class VehicleAccountsController : ControllerBase
             ws.Cell(r, 3).Value = KindAr(l.Kind);
             ws.Cell(r, 4).Value = l.Dest;
             ws.Cell(r, 5).Value = l.Driver;
-            ws.Cell(r, 6).Value = string.IsNullOrWhiteSpace(l.SubRef) ? l.Ref : l.Ref + "\n" + l.SubRef;
+            ws.Cell(r, 6).Value = RefText(l);
             ws.Cell(r, 6).Style.Alignment.WrapText = true;
             ws.Cell(r, 7).Value = l.Description;
             ws.Cell(r, 8).Value = l.Debit;
@@ -638,6 +675,7 @@ public class VehicleAccountsController : ControllerBase
             .SumAsync(c => (decimal?)(c.AmountIssued - c.AmountReturned), ct) ?? 0;
 
         var opsAdvances = await _db.Expenses.AsNoTracking()
+            .Where(PettyExpense.NotPetty)
             .Where(e => !e.IsDeleted && e.CustodyId != null &&
                         e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled" &&
                         e.Trip != null && !e.Trip.IsDeleted && e.Trip.VehicleId == vehicleId &&
@@ -645,6 +683,7 @@ public class VehicleAccountsController : ControllerBase
             .SumAsync(e => (decimal?)e.Amount, ct) ?? 0;
 
         var expenses = await _db.Expenses.AsNoTracking()
+            .Where(PettyExpense.NotPetty)
             .Where(e => !e.IsDeleted && e.VehicleId == vehicleId && e.CustodyId == null &&
                         e.ExpenseDate >= from && e.ExpenseDate < to &&
                         e.Status != "Cancelled")

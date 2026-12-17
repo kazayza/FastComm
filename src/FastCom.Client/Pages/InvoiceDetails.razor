@@ -192,13 +192,48 @@
                             <span class="inv-detail-meta-tag">@_detail.Invoice.CurrencyCode</span>
                         }
                     </div>
-                    @* #108 — أرقام الحاويات اليدوية في منطقة الترويسة *@
-                    @if (_detail.Invoice.ManualContainers is { Count: > 0 })
+                    @if (!string.IsNullOrWhiteSpace(_detail.Invoice.ShippingAgents))
                     {
                         <div class="invd-containers">
-                            <span class="invd-containers-label">حاويات (يدوي):</span>
-                            <span class="invd-containers-nums" dir="ltr">@string.Join(" ، ", _detail.Invoice.ManualContainers)</span>
+                            <span class="invd-containers-label">الوكيل الملاحي:</span>
+                            <span>@_detail.Invoice.ShippingAgents</span>
                         </div>
+                    }
+                    @* عدد الحاويات قبل أرقامها: حاويات العمليات مشتقة من
+                       حجوزاتها، واليدوية (#108) بسطرها كما كانت *@
+                    @{
+                        var opsWithCont = (_detail.Invoice.OperationInfos ?? new List<OpPrintInfo>())
+                            .Where(o => o.ContainerNumbers is { Count: > 0 }).ToList();
+                        var manualCont = _detail.Invoice.ManualContainers ?? new List<string>();
+                        var containersCount = opsWithCont.Sum(o => o.ContainerNumbers.Count) + manualCont.Count;
+                    }
+                    @if (containersCount > 0)
+                    {
+                        <div class="invd-containers">
+                            <span class="invd-containers-label">عدد الحاويات:</span>
+                            <span class="invd-containers-nums">@containersCount</span>
+                        </div>
+                        @foreach (var op in opsWithCont)
+                        {
+                            <div class="invd-containers">
+                                @if (opsWithCont.Count > 1 && !string.IsNullOrWhiteSpace(op.BookingReference))
+                                {
+                                    <span class="invd-containers-label">حاويات الحجز <span dir="ltr">@op.BookingReference</span>:</span>
+                                }
+                                else
+                                {
+                                    <span class="invd-containers-label">الحاويات:</span>
+                                }
+                                <span class="invd-containers-nums" dir="ltr">@string.Join(" ، ", op.ContainerNumbers)</span>
+                            </div>
+                        }
+                        @if (manualCont.Count > 0)
+                        {
+                            <div class="invd-containers">
+                                <span class="invd-containers-label">@(opsWithCont.Count > 0 ? "حاويات (يدوي):" : "الحاويات:")</span>
+                                <span class="invd-containers-nums" dir="ltr">@string.Join(" ، ", manualCont)</span>
+                            </div>
+                        }
                     }
                 </div>
             </div>
@@ -570,12 +605,22 @@
         public string? Notes                  { get; set; }
         /* #108 — أرقام الحاويات اليدوية */
         public List<string>? ManualContainers { get; set; }
+        /* حاويات عمليات الفاتورة مشتقة من حجوزاتها + الوكيل الملاحي */
+        public List<OpPrintInfo>? OperationInfos { get; set; }
+        public string? ShippingAgents { get; set; }
         public string? OriginalInvoiceNumber  { get; set; }
         public DateTime? IssuedAt             { get; set; }
         public string  CurrencyCode           { get; set; } = "EGP";
     }
 
     public class OpOut   { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; }
+    public class OpPrintInfo
+    {
+        public long OperationId { get; set; }
+        public string OperationNumber { get; set; } = "";
+        public string? BookingReference { get; set; }
+        public List<string> ContainerNumbers { get; set; } = new();
+    }
     public class Alloc   { public long PaymentId { get; set; } public string PaymentNumber { get; set; } = ""; public decimal AllocatedAmount { get; set; } public decimal InvoiceTotal { get; set; } public decimal InvoicePaid { get; set; } }
 
     public class Envelope

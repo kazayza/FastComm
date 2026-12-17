@@ -1,0 +1,521 @@
+diff --git a/src/FastCom.Client/Pages/CustomerStatement.razor b/src/FastCom.Client/Pages/CustomerStatement.razor
+index 2e749cd..7ca5471 100644
+--- a/src/FastCom.Client/Pages/CustomerStatement.razor
++++ b/src/FastCom.Client/Pages/CustomerStatement.razor
+@@ -20,7 +20,7 @@
+                 CanView="CanStatement" Loading="_loading" SupplierMode="false"
+                 Stmt="_stmt" From="@_from" To="@_to"
+                 AppliedFrom="@_appliedFrom" AppliedTo="@_appliedTo"
+-                OnLoad="Load" OnPrint="Print" />
++                OnLoad="Load" OnPrint="Print" OnExcel="ExportExcel" />
+ 
+ @code {
+     [Parameter] public int Id { get; set; }
+@@ -91,6 +91,23 @@
+         finally { _loading = false; }
+     }
+ 
++    private async Task ExportExcel()
++    {
++        try
++        {
++            var url = "api/treasury/customer-statement/export?customerId=" + Id;
++            if (!string.IsNullOrWhiteSpace(_appliedFrom)) url += "&from=" + Uri.EscapeDataString(_appliedFrom);
++            if (!string.IsNullOrWhiteSpace(_appliedTo)) url += "&to=" + Uri.EscapeDataString(_appliedTo);
++            var bytes = await Http.GetByteArrayAsync(url);
++            if (bytes is null || bytes.Length == 0) throw new Exception("الخادم لم يرجع ملف التصدير");
++            await JS.InvokeAsync<bool>("fastcom.downloadBase64", Convert.ToBase64String(bytes),
++                $"statement-{_head?.CustomerCode ?? Id.ToString()}-{DateTime.Today:yyyyMMdd}.xlsx",
++                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
++            Snackbar.Add("تم تصدير كشف الحساب إكسيل بنجاح", Severity.Success);
++        }
++        catch (Exception ex) { Snackbar.Add("فشل التصدير: " + ex.Message, Severity.Error); }
++    }
++
+     private async Task Print()
+     {
+         try { await JS.InvokeAsync<bool>("fastcom.printPage"); }
+diff --git a/src/FastCom.Client/Pages/SupplierStatement.razor b/src/FastCom.Client/Pages/SupplierStatement.razor
+index 1db0c9d..87b4203 100644
+--- a/src/FastCom.Client/Pages/SupplierStatement.razor
++++ b/src/FastCom.Client/Pages/SupplierStatement.razor
+@@ -20,7 +20,7 @@
+                 CanView="CanStatement" Loading="_loading" SupplierMode="true"
+                 Stmt="_stmt" From="@_from" To="@_to"
+                 AppliedFrom="@_appliedFrom" AppliedTo="@_appliedTo"
+-                OnLoad="Load" OnPrint="Print" />
++                OnLoad="Load" OnPrint="Print" OnExcel="ExportExcel" />
+ 
+ @code {
+     [Parameter] public int Id { get; set; }
+@@ -91,6 +91,23 @@
+         finally { _loading = false; }
+     }
+ 
++    private async Task ExportExcel()
++    {
++        try
++        {
++            var url = "api/treasury/supplier-statement/export?supplierId=" + Id;
++            if (!string.IsNullOrWhiteSpace(_appliedFrom)) url += "&from=" + Uri.EscapeDataString(_appliedFrom);
++            if (!string.IsNullOrWhiteSpace(_appliedTo)) url += "&to=" + Uri.EscapeDataString(_appliedTo);
++            var bytes = await Http.GetByteArrayAsync(url);
++            if (bytes is null || bytes.Length == 0) throw new Exception("الخادم لم يرجع ملف التصدير");
++            await JS.InvokeAsync<bool>("fastcom.downloadBase64", Convert.ToBase64String(bytes),
++                $"statement-{_head?.SupplierCode ?? Id.ToString()}-{DateTime.Today:yyyyMMdd}.xlsx",
++                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
++            Snackbar.Add("تم تصدير كشف الحساب إكسيل بنجاح", Severity.Success);
++        }
++        catch (Exception ex) { Snackbar.Add("فشل التصدير: " + ex.Message, Severity.Error); }
++    }
++
+     private async Task Print()
+     {
+         try { await JS.InvokeAsync<bool>("fastcom.printPage"); }
+diff --git a/src/FastCom.Client/Shared/Components/StatementSheet.razor b/src/FastCom.Client/Shared/Components/StatementSheet.razor
+index 9e8558e..557e7e1 100644
+--- a/src/FastCom.Client/Shared/Components/StatementSheet.razor
++++ b/src/FastCom.Client/Shared/Components/StatementSheet.razor
+@@ -37,6 +37,10 @@
+                                 </svg>
+                                 طباعة الكشف
+                             </button>
++                            <button type="button" class="stmtx-btn-excel" @onclick="() => OnExcel.InvokeAsync()" title="تصدير كشف الحساب إكسيل">
++                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" stroke-linecap="round" stroke-linejoin="round"/></svg>
++                                تصدير إكسيل
++                            </button>
+                         }
+                         <button type="button" class="stmtx-btn-back" @onclick="() => Nav.NavigateTo(BackUrl)">
+                             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+@@ -64,17 +68,6 @@
+     }
+     else
+     {
+-        @* ترويسة الطباعة فقط — لا تظهر على الشاشة *@
+-        <div class="stmtx-print-head">
+-            <div class="stmtx-print-co">@CompanyName</div>
+-            <div class="stmtx-print-title">@Title</div>
+-            <div class="stmtx-print-meta">
+-                <span>@PartyLabel: <strong>@PartyName</strong>@(PartyCode is not null ? $" · الكود: {PartyCode}" : "")</span>
+-                <span>الفترة: من @(AppliedFrom ?? "البداية") إلى @(AppliedTo ?? "اليوم")</span>
+-                <span>تاريخ الطباعة: @DateTime.Today.ToString("yyyy-MM-dd")</span>
+-            </div>
+-        </div>
+-
+         <div class="stmtx-card fc-no-print">
+             <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>فترة الكشف</div>
+             <div class="stmtx-presets">
+@@ -103,7 +96,7 @@
+         }
+         else
+         {
+-            <div class="stmtx-card">
++            <div class="stmtx-card stmtx-screen-only">
+                 <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>ملخص الحساب</div>
+                 <div class="stmtx-summary">
+                     <div class="stmtx-sum"><div class="stmtx-sum-label">الرصيد المرحل</div><div class="stmtx-sum-value">@Money(Stmt.Opening) <small>ج.م</small></div></div>
+@@ -117,11 +110,11 @@
+                         <div class="stmtx-sum"><div class="stmtx-sum-label">المديونية</div><div class="stmtx-sum-value stmtx-red">@Money(Stmt.TotalDebit) <small>ج.م</small></div></div>
+                         <div class="stmtx-sum"><div class="stmtx-sum-label">المسدد</div><div class="stmtx-sum-value stmtx-green">@Money(Stmt.TotalCredit) <small>ج.م</small></div></div>
+                     }
+-                    <div class="stmtx-sum stmtx-sum-net"><div class="stmtx-sum-label">صافي الرصيد</div><div class="stmtx-sum-value">@Money(Math.Abs(Stmt.Closing)) <small>ج.م</small></div></div>
++                    <div class="stmtx-sum stmtx-sum-net"><div class="stmtx-sum-label">صافي الرصيد</div><div class="stmtx-sum-value">@Money(Math.Abs(Stmt.Closing)) <small>ج.م</small></div><div class="stmtx-sum-cap">@NetCaption</div></div>
+                 </div>
+             </div>
+ 
+-            <div class="stmtx-card">
++            <div class="stmtx-card stmtx-screen-only">
+                 <div class="stmtx-sec-head"><span class="stmtx-sec-bar"></span>حركات الحساب<span class="stmtx-count">@CountAr(Stmt.Lines.Count)</span></div>
+ 
+                 <div class="stmtx-table-wrap">
+@@ -214,6 +207,71 @@
+                     </div>
+                 </div>
+             </div>
++
++            @* ═══ ورقة الطباعة الاحترافية — للطباعة فقط، لا تظهر على الشاشة ═══ *@
++            <div class="stmtx-print-sheet">
++                <div class="stmtx-ps-head">
++                    <img src="img/logo.png" alt="" class="stmtx-ps-logo" />
++                    <div class="stmtx-ps-co">@CompanyName</div>
++                    <div class="stmtx-ps-title">@Title</div>
++                </div>
++                <table class="stmtx-ps-meta">
++                    <tr>
++                        <td>@PartyLabel: <strong>@PartyName</strong>@(PartyCode is not null ? $" · الكود: {PartyCode}" : "")</td>
++                        <td>الفترة: من @(AppliedFrom ?? "البداية") إلى @(AppliedTo ?? "اليوم")</td>
++                        <td>تاريخ الطباعة: @DateTime.Today.ToString("yyyy-MM-dd")</td>
++                    </tr>
++                </table>
++                <table class="stmtx-ps-sum">
++                    <tr>
++                        <td>الرصيد المرحل<strong>@Money(Stmt.Opening) ج.م</strong></td>
++                        <td>إجمالي مدين<strong>@Money(Stmt.TotalDebit) ج.م</strong></td>
++                        <td>إجمالي دائن<strong>@Money(Stmt.TotalCredit) ج.م</strong></td>
++                        <td class="stmtx-ps-net">صافي الرصيد — @NetCaption<strong>@Money(Math.Abs(Stmt.Closing)) ج.م</strong></td>
++                    </tr>
++                </table>
++                <table class="stmtx-ps-table">
++                    <thead>
++                        <tr><th>التاريخ</th><th>المستند</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد الجاري</th></tr>
++                    </thead>
++                    <tbody>
++                        <tr class="stmtx-ps-opening">
++                            <td>@(AppliedFrom ?? "—")</td>
++                            <td>رصيد مرحل</td>
++                            <td class="stmtx-ps-desc">الرصيد المرحل من قبل الفترة</td>
++                            <td class="stmtx-ps-num">@(OpeningDebit == 0 ? "—" : Money(OpeningDebit))</td>
++                            <td class="stmtx-ps-num">@(OpeningCredit == 0 ? "—" : Money(OpeningCredit))</td>
++                            <td class="stmtx-ps-num stmtx-ps-run">@Money(Stmt.Opening)</td>
++                        </tr>
++                        @foreach (var l in Stmt.Lines)
++                        {
++                            <tr>
++                                <td>@l.Date.ToString("yyyy-MM-dd")</td>
++                                <td>@KindAr(l.Kind)@(l.Kind != "OpeningBalance" ? $" {l.Ref}" : "")</td>
++                                <td class="stmtx-ps-desc">@DescOf(l)</td>
++                                <td class="stmtx-ps-num">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
++                                <td class="stmtx-ps-num">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
++                                <td class="stmtx-ps-num stmtx-ps-run">@Money(l.Balance)</td>
++                            </tr>
++                        }
++                        @if (Stmt.Lines.Count == 0)
++                        {
++                            <tr><td colspan="6" class="stmtx-ps-empty">لا توجد حركات في الفترة المحددة</td></tr>
++                        }
++                        <tr class="stmtx-ps-total">
++                            <td colspan="3">إجمالي المدة</td>
++                            <td class="stmtx-ps-num">@Money(Stmt.TotalDebit)</td>
++                            <td class="stmtx-ps-num">@Money(Stmt.TotalCredit)</td>
++                            <td class="stmtx-ps-num stmtx-ps-run">@Money(Stmt.Closing)</td>
++                        </tr>
++                        <tr class="stmtx-ps-closing">
++                            <td colspan="5">@ClosingLabel</td>
++                            <td class="stmtx-ps-num">@Money(Math.Abs(Stmt.Closing)) ج.م</td>
++                        </tr>
++                    </tbody>
++                </table>
++                <div class="stmtx-ps-foot">@CompanyName · @Title · @PartyName</div>
++            </div>
+         }
+     }
+ </div>
+@@ -300,7 +358,10 @@
+     .stmtx-state-icon { width: 68px; height: 68px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #fff0f2; color: #e03048; }
+     .stmtx-state h3 { margin: 0; font-size: 17px; font-weight: 800; color: #1c2c44; }
+     .stmtx-state p { margin: 0; font-size: 13px; color: #6b7d95; }
+-    .stmtx-print-head { display: none; }
++    .stmtx-btn-excel { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 14px; border-radius: 9px; background: rgba(22,163,91,.16); border: 1px solid rgba(22,163,91,.55); color: #B9F0D2; font-family: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; white-space: nowrap; transition: background .15s; }
++    .stmtx-btn-excel:hover { background: rgba(22,163,91,.28); }
++    .stmtx-sum-cap { font-size: 11px; font-weight: 800; color: #FFC98A; margin-top: 2px; }
++    .stmtx-print-sheet { display: none; }
+ 
+     @@media (max-width: 680px) {
+         .stmtx-body { padding: 12px 12px 90px; }
+@@ -329,15 +390,38 @@
+     }
+ 
+     @@media print {
+-        .stmtx-body { padding: 0 !important; background: #fff; }
+-        .stmtx-card { box-shadow: none !important; border: 0 !important; border-radius: 0 !important; padding: 6px 0; }
+-        .stmtx-cards { display: none !important; }
+-        .stmtx-table-wrap { display: block !important; overflow: visible; }
+-        .stmtx-print-head { display: block; text-align: center; margin-bottom: 14px; border-bottom: 2px solid #16233A; padding-bottom: 10px; }
+-        .stmtx-print-co { font-size: 17pt; font-weight: 900; color: #16233A; }
+-        .stmtx-print-title { font-size: 13pt; font-weight: 800; color: #344258; margin-top: 2px; }
+-        .stmtx-print-meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 9.5pt; color: #526070; margin-top: 8px; text-align: right; }
+-        .stmtx-summary, .stmtx-opening-row td, .stmtx-closing td, .stmtx-sum-net { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        @@page { size: A4; margin: 14mm 12mm 16mm;
++            @@bottom-center { content: "صفحة " counter(page) " من " counter(pages); font-size: 9pt; color: #6b7d95; } }
++        .stmtx-body { padding: 0 !important; background: #fff; min-height: 0; }
++        .stmtx-screen-only { display: none !important; }
++        .stmtx-print-sheet { display: block; color: #1c2c44; font-size: 10.5pt; }
++        .stmtx-ps-head { text-align: center; border-bottom: 3px solid #0B56DF; padding-bottom: 10px; margin-bottom: 10px; }
++        .stmtx-ps-logo { height: 52px; margin-bottom: 4px; }
++        .stmtx-ps-co { font-size: 16pt; font-weight: 900; color: #0A1B3B; }
++        .stmtx-ps-title { font-size: 13pt; font-weight: 800; color: #0B56DF; margin-top: 2px; }
++        .stmtx-ps-meta { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 9.5pt; color: #344258; }
++        .stmtx-ps-meta td { padding: 2px 0; }
++        .stmtx-ps-meta td:nth-child(2) { text-align: center; }
++        .stmtx-ps-meta td:last-child { text-align: left; }
++        .stmtx-ps-sum { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
++        .stmtx-ps-sum td { border: 1px solid #dbe4f0; background: #f5f7fa; padding: 7px 10px; text-align: center; font-size: 9.5pt; color: #526070; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        .stmtx-ps-sum strong { display: block; font-size: 12pt; color: #1c2c44; font-family: "Inter", Arial, sans-serif; margin-top: 2px; }
++        .stmtx-ps-sum td.stmtx-ps-net { background: #0B56DF; color: #fff; font-weight: 800; }
++        .stmtx-ps-sum td.stmtx-ps-net strong { color: #FFC98A; }
++        .stmtx-ps-table { width: 100%; border-collapse: collapse; font-size: 10pt; }
++        .stmtx-ps-table thead { display: table-header-group; }
++        .stmtx-ps-table thead th { background: #0B56DF; color: #fff; padding: 8px; font-size: 9.5pt; font-weight: 800; border: 1px solid #0B56DF; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        .stmtx-ps-table tbody td { padding: 7px 8px; border-bottom: 1px solid #e4eaf3; text-align: center; color: #344258; }
++        .stmtx-ps-table tr { page-break-inside: avoid; }
++        .stmtx-ps-desc { text-align: right !important; }
++        .stmtx-ps-num { font-family: "Inter", Arial, sans-serif; font-weight: 600; white-space: nowrap; }
++        .stmtx-ps-run { font-weight: 900; color: #1c2c44; background: #f2f6fd; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        .stmtx-ps-opening td { background: #fff8ee; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        .stmtx-ps-empty { text-align: center; color: #8899ae; padding: 18px; }
++        .stmtx-ps-total td { background: #eef3fb; font-weight: 900; color: #1c2c44; border-top: 2px solid #0B56DF; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        .stmtx-ps-closing td { background: #0A1B3B; color: #fff; font-weight: 900; font-size: 11pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++        .stmtx-ps-closing .stmtx-ps-num { color: #FFC98A; }
++        .stmtx-ps-foot { margin-top: 14px; padding-top: 8px; border-top: 1px solid #dbe4f0; text-align: center; font-size: 8.5pt; color: #8899ae; }
+     }
+ </style>
+ 
+@@ -381,6 +465,7 @@
+     [Parameter] public string? AppliedTo { get; set; }
+     [Parameter] public EventCallback<(string? From, string? To)> OnLoad { get; set; }
+     [Parameter] public EventCallback OnPrint { get; set; }
++    [Parameter] public EventCallback OnExcel { get; set; }
+ 
+     private string? _from;
+     private string? _to;
+@@ -396,13 +481,22 @@
+         }
+     }
+ 
+-    private string BalanceCaption => SupplierMode
+-        ? (Stmt!.Closing >= 0 ? "مستحق للمورد حتى اليوم" : "دفعة مقدمة للمورد حتى اليوم")
+-        : "مستحق على العميل حتى اليوم";
+-
+-    private string ClosingLabel => SupplierMode
+-        ? (Stmt!.Closing >= 0 ? "الرصيد الختامي المستحق للمورد" : "الرصيد الختامي دفعة مقدمة للمورد")
+-        : "الرصيد الختامي المستحق على العميل";
++    /* نص اتجاه الرصيد ينقلب مع الإشارة في الكشفين، والصفر محايد.
++       المبلغ يُعرض دائمًا بقيمته المطلقة والنص يحدد الاتجاه. */
++    private string BalanceCaption => Stmt!.Closing == 0 ? "لا رصيد مستحق حتى اليوم"
++        : SupplierMode
++            ? (Stmt.Closing > 0 ? "مستحق للمورد حتى اليوم" : "مستحق على المورد حتى اليوم")
++            : (Stmt.Closing > 0 ? "مستحق على العميل حتى اليوم" : "مستحق للعميل حتى اليوم");
++
++    private string ClosingLabel => Stmt!.Closing == 0 ? "الرصيد الختامي — لا رصيد مستحق"
++        : SupplierMode
++            ? (Stmt.Closing > 0 ? "الرصيد الختامي المستحق للمورد" : "الرصيد الختامي المستحق على المورد")
++            : (Stmt.Closing > 0 ? "الرصيد الختامي المستحق على العميل" : "الرصيد الختامي المستحق للعميل");
++
++    private string NetCaption => Stmt!.Closing == 0 ? "لا رصيد مستحق"
++        : SupplierMode
++            ? (Stmt.Closing > 0 ? "مستحق للمورد" : "مستحق على المورد")
++            : (Stmt.Closing > 0 ? "مستحق على العميل" : "مستحق للعميل");
+ 
+     private string PeriodCaption =>
+         $"{AppliedFrom ?? "البداية"} حتى {AppliedTo ?? "اليوم"}";
+diff --git a/src/FastCom.Server/Controllers/Finance/TreasuryController.cs b/src/FastCom.Server/Controllers/Finance/TreasuryController.cs
+index 37abeb2..bfdf6f1 100644
+--- a/src/FastCom.Server/Controllers/Finance/TreasuryController.cs
++++ b/src/FastCom.Server/Controllers/Finance/TreasuryController.cs
+@@ -79,6 +79,10 @@ public class TreasuryController : ControllerBase
+     public record SupplierStatementOut(string SupplierName, decimal Opening, List<StmtLine> Lines,
+         decimal TotalDebit, decimal TotalCredit, decimal Closing);
+ 
++    /* نتيجة بناء كشف طرف (عميل/مورد) — مصدر واحد للعرض والتصدير */
++    private record PartyStmt(string Name, string Code, decimal Opening, List<StmtLine> Lines,
++        decimal TotalDebit, decimal TotalCredit, decimal Closing);
++
+     // ═══════════════ الصناديق ═══════════════
+ 
+     [HttpGet("boxes")]
+@@ -469,10 +473,32 @@ public class TreasuryController : ControllerBase
+             !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
+             return Forbid();
+         if (customerId <= 0) return BadRequest(new { message = "اختار العميل" });
++        var s = await BuildCustomerStatementAsync(customerId, from, to, ct);
++        if (s is null) return NotFound(new { message = "العميل مش موجود" });
++        return Ok(new StatementOut(s.Name, s.Opening, s.Lines, s.TotalDebit, s.TotalCredit, s.Closing));
++    }
++
++    [HttpGet("customer-statement/export")]
++    [Authorize]
++    public async Task<IActionResult> CustomerStatementExport(int customerId, DateTime? from,
++        DateTime? to, CancellationToken ct)
++    {
++        var uid = CurrentUserId();
++        if (!await _perms.HasAsync(uid, "CUSTOMER.STATEMENT", ct) &&
++            !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
++            return Forbid();
++        if (customerId <= 0) return BadRequest(new { message = "اختار العميل" });
++        var s = await BuildCustomerStatementAsync(customerId, from, to, ct);
++        if (s is null) return NotFound(new { message = "العميل مش موجود" });
++        return StatementExcel(s, supplierMode: false, from, to);
++    }
+ 
++    private async Task<PartyStmt?> BuildCustomerStatementAsync(int customerId, DateTime? from,
++        DateTime? to, CancellationToken ct)
++    {
+         var cust = await _db.Customers.AsNoTracking()
+             .FirstOrDefaultAsync(c => c.CustomerId == customerId && !c.IsDeleted, ct);
+-        if (cust is null) return NotFound(new { message = "العميل مش موجود" });
++        if (cust is null) return null;
+ 
+         var end = to ?? DateTime.UtcNow.Date.AddDays(1);
+         var fromDate = DateOnly.FromDateTime(from ?? DateTime.MinValue);
+@@ -554,8 +580,8 @@ public class TreasuryController : ControllerBase
+             lines[i] = lines[i] with { Balance = bal };
+         }
+ 
+-        return Ok(new StatementOut(cust.NameAr, opening, lines,
+-            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal));
++        return new PartyStmt(cust.NameAr, cust.CustomerCode, opening, lines,
++            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal);
+     }
+ 
+     // ═══════════════ كشف حساب المورد ═══════════════
+@@ -573,10 +599,32 @@ public class TreasuryController : ControllerBase
+             !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
+             return Forbid();
+         if (supplierId <= 0) return BadRequest(new { message = "اختار المورد" });
++        var s = await BuildSupplierStatementAsync(supplierId, from, to, ct);
++        if (s is null) return NotFound(new { message = "المورد مش موجود" });
++        return Ok(new SupplierStatementOut(s.Name, s.Opening, s.Lines, s.TotalDebit, s.TotalCredit, s.Closing));
++    }
+ 
++    [HttpGet("supplier-statement/export")]
++    [Authorize]
++    public async Task<IActionResult> SupplierStatementExport(int supplierId, DateTime? from,
++        DateTime? to, CancellationToken ct)
++    {
++        var uid = CurrentUserId();
++        if (!await _perms.HasAsync(uid, "SUPPLIER.STATEMENT", ct) &&
++            !await _perms.HasAsync(uid, "TREASURY.VIEW", ct))
++            return Forbid();
++        if (supplierId <= 0) return BadRequest(new { message = "اختار المورد" });
++        var s = await BuildSupplierStatementAsync(supplierId, from, to, ct);
++        if (s is null) return NotFound(new { message = "المورد مش موجود" });
++        return StatementExcel(s, supplierMode: true, from, to);
++    }
++
++    private async Task<PartyStmt?> BuildSupplierStatementAsync(int supplierId, DateTime? from,
++        DateTime? to, CancellationToken ct)
++    {
+         var sup = await _db.Suppliers.AsNoTracking()
+             .FirstOrDefaultAsync(s => s.SupplierId == supplierId && !s.IsDeleted, ct);
+-        if (sup is null) return NotFound(new { message = "المورد مش موجود" });
++        if (sup is null) return null;
+ 
+         var end = to ?? DateTime.UtcNow.Date.AddDays(1);
+         var fromDate = DateOnly.FromDateTime(from ?? DateTime.MinValue);
+@@ -650,8 +698,124 @@ public class TreasuryController : ControllerBase
+             lines[i] = lines[i] with { Balance = bal };
+         }
+ 
+-        return Ok(new SupplierStatementOut(sup.NameAr, opening, lines,
+-            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal));
++        return new PartyStmt(sup.NameAr, sup.SupplierCode, opening, lines,
++            lines.Sum(l => l.Debit), lines.Sum(l => l.Credit), bal);
++    }
++
++    /* تصدير كشف الطرف إكسيل — نفس بيانات العرض والفترة، أرقام حقيقية */
++    private IActionResult StatementExcel(PartyStmt s, bool supplierMode, DateTime? from, DateTime? to)
++    {
++        var title = supplierMode ? "كشف حساب المورد" : "كشف حساب العميل";
++        var partyLabel = supplierMode ? "المورد" : "العميل";
++        var closingLabel = s.Closing == 0 ? "الرصيد الختامي — لا رصيد مستحق"
++            : supplierMode
++                ? (s.Closing > 0 ? "الرصيد الختامي المستحق للمورد" : "الرصيد الختامي المستحق على المورد")
++                : (s.Closing > 0 ? "الرصيد الختامي المستحق على العميل" : "الرصيد الختامي المستحق للعميل");
++
++        using var wb = new XLWorkbook();
++        var ws = wb.AddWorksheet(title);
++        ws.RightToLeft = true;
++        ws.PageSetup.PaperSize = XLPaperSize.A4Paper;
++        ws.PageSetup.FitToPages(1, 0);
++
++        ws.Cell(1, 1).Value = title;
++        ws.Cell(1, 1).Style.Font.Bold = true;
++        ws.Cell(1, 1).Style.Font.FontSize = 15;
++        ws.Cell(1, 1).Style.Font.FontColor = XLColor.FromHtml("#0A1B3B");
++        ws.Cell(2, 1).Value = $"{partyLabel}: {s.Name} · الكود: {s.Code}";
++        ws.Cell(2, 1).Style.Font.Bold = true;
++        ws.Cell(3, 1).Value =
++            $"الفترة: من {(from?.ToString("yyyy-MM-dd") ?? "البداية")} إلى {(to?.ToString("yyyy-MM-dd") ?? "اليوم")}" +
++            $" · تاريخ التصدير: {DateTime.Today:yyyy-MM-dd}";
++
++        var heads = new[] { "التاريخ", "المستند", "البيان", "مدين", "دائن", "الرصيد الجاري" };
++        for (var i = 0; i < heads.Length; i++)
++        {
++            var hc = ws.Cell(5, i + 1);
++            hc.Value = heads[i];
++            hc.Style.Font.Bold = true;
++            hc.Style.Font.FontColor = XLColor.White;
++            hc.Style.Fill.BackgroundColor = XLColor.FromHtml("#0B56DF");
++            hc.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
++            hc.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
++        }
++        ws.SheetView.FreezeRows(5);
++
++        string KindAr(string k) => k switch
++        {
++            "Invoice" => supplierMode ? "فاتورة مورد" : "فاتورة مبيعات",
++            "CreditNote" => "إشعار دائن",
++            "Payment" => supplierMode ? "سند صرف" : "سند قبض",
++            "OpeningBalance" => "رصيد افتتاحي",
++            _ => k
++        };
++
++        var r = 6;
++        /* سطر الرصيد المرحل */
++        if (from is not null) { ws.Cell(r, 1).Value = from.Value.Date; ws.Cell(r, 1).Style.NumberFormat.Format = "yyyy-mm-dd"; }
++        ws.Cell(r, 2).Value = "رصيد مرحل";
++        ws.Cell(r, 3).Value = "الرصيد المرحل من قبل الفترة";
++        var openDebit = supplierMode ? (s.Opening < 0 ? -s.Opening : 0) : (s.Opening > 0 ? s.Opening : 0);
++        var openCredit = supplierMode ? (s.Opening > 0 ? s.Opening : 0) : (s.Opening < 0 ? -s.Opening : 0);
++        if (openDebit != 0) ws.Cell(r, 4).Value = openDebit;
++        if (openCredit != 0) ws.Cell(r, 5).Value = openCredit;
++        ws.Cell(r, 6).Value = s.Opening;
++        for (var i = 1; i <= 6; i++)
++        {
++            ws.Cell(r, i).Style.Font.Bold = true;
++            ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF8EE");
++        }
++        r++;
++
++        foreach (var l in s.Lines)
++        {
++            ws.Cell(r, 1).Value = l.Date.Date;
++            ws.Cell(r, 1).Style.NumberFormat.Format = "yyyy-mm-dd";
++            ws.Cell(r, 2).Value = l.Kind == "OpeningBalance" ? KindAr(l.Kind) : $"{KindAr(l.Kind)} {l.Ref}";
++            ws.Cell(r, 3).Value = l.Kind == "OpeningBalance"
++                ? $"رصيد سابق كما في {l.Date:yyyy-MM-dd}"
++                : (string.IsNullOrWhiteSpace(l.Description) ? "—" : l.Description);
++            if (l.Debit != 0) ws.Cell(r, 4).Value = l.Debit;
++            if (l.Credit != 0) ws.Cell(r, 5).Value = l.Credit;
++            ws.Cell(r, 6).Value = l.Balance;
++            r++;
++        }
++
++        ws.Cell(r, 3).Value = "إجمالي المدة";
++        ws.Cell(r, 4).Value = s.TotalDebit;
++        ws.Cell(r, 5).Value = s.TotalCredit;
++        ws.Cell(r, 6).Value = s.Closing;
++        for (var i = 1; i <= 6; i++)
++        {
++            ws.Cell(r, i).Style.Font.Bold = true;
++            ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF3FB");
++            ws.Cell(r, i).Style.Border.TopBorder = XLBorderStyleValues.Medium;
++        }
++        r++;
++
++        ws.Cell(r, 3).Value = closingLabel;
++        ws.Cell(r, 6).Value = Math.Abs(s.Closing);
++        for (var i = 1; i <= 6; i++)
++        {
++            ws.Cell(r, i).Style.Font.Bold = true;
++            ws.Cell(r, i).Style.Font.FontColor = XLColor.White;
++            ws.Cell(r, i).Style.Fill.BackgroundColor = XLColor.FromHtml("#0A1B3B");
++        }
++        ws.Cell(r, 6).Style.Font.FontColor = XLColor.FromHtml("#FFC98A");
++
++        ws.Range(6, 4, r, 6).Style.NumberFormat.Format = "#,##0.00";
++        ws.Column(1).Width = 13;
++        ws.Column(2).Width = 24;
++        ws.Column(3).Width = 44;
++        ws.Column(4).Width = 16;
++        ws.Column(5).Width = 16;
++        ws.Column(6).Width = 17;
++
++        using var ms = new MemoryStream();
++        wb.SaveAs(ms);
++        return File(ms.ToArray(),
++            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++            $"statement-{s.Code}-{DateTime.Today:yyyyMMdd}.xlsx");
+     }
+ 
+     // ═══════════════ إدارة الخزائن — المرحلة 2 ═══════════════

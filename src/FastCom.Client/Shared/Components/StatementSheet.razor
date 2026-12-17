@@ -237,7 +237,7 @@
                                 {
                                     <tr>
                                         <td class="st-start stmtx-muted">@l.Date.ToString("yyyy-MM-dd")</td>
-                                        <td class="st-start"><span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span><div class="stmtx-ref">@l.Ref</div></td>
+                                        <td class="st-start"><span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span><div class="stmtx-ref">@RefLinks(l)</div></td>
                                         <td class="st-start">@DescOf(l)</td>
                                         <td class="stmtx-money @(l.Debit > 0 ? "stmtx-green" : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</td>
                                         <td class="stmtx-money @(l.Credit > 0 ? "stmtx-red" : "")">@(l.Credit == 0 ? "—" : Money(l.Credit))</td>
@@ -273,7 +273,7 @@
                         {
                             <div class="stmtx-mcard">
                                 <div class="stmtx-mcard-top"><span class="stmtx-muted">@l.Date.ToString("yyyy-MM-dd")</span><span class="stmtx-chip @ChipClass(l.Kind)">@KindAr(l.Kind)</span></div>
-                                <div class="stmtx-ref">@l.Ref</div>
+                                <div class="stmtx-ref">@RefLinks(l)</div>
                                 <div class="stmtx-mcard-desc">@DescOf(l)</div>
                                 <div class="stmtx-mcard-nums">
                                     <div><span>مدين (عليه)</span><strong class="@(l.Debit > 0 ? "stmtx-green" : "")">@(l.Debit == 0 ? "—" : Money(l.Debit))</strong></div>
@@ -485,6 +485,8 @@
     .stmtx-run { font-weight: 900; color: #1c2c44; background: #f2f6fd; }
     .stmtx-run-th { background: #e2ecfd !important; }
     .stmtx-muted { color: #8899ae; font-size: 11.5px; white-space: nowrap; }
+    .stmtx-ref-link { color: #0B56DF; text-decoration: none; }
+    .stmtx-ref-link:hover { text-decoration: underline; }
     .stmtx-ref { font-size: 11.5px; font-weight: 700; color: #1c2c44; margin-top: 3px; font-family: "Inter", Arial, sans-serif; white-space: nowrap; }
     .stmtx-chip { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 7px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
     .stmtx-chip.chip-purple { background: #f3eeff; color: #7c4dbd; border: 1px solid #d0bfef; }
@@ -594,6 +596,9 @@
         public string? SubRef { get; set; }
         public string? Plate { get; set; }
         public string? Driver { get; set; }
+        public string? BookingRef { get; set; }
+        public long? TripId { get; set; }
+        public long? OperationId { get; set; }
     }
 
     public class FreightSection
@@ -709,10 +714,10 @@
         "Freight" => "نولون نقلة",
         "CustodyFreight" => "سلفة نولون",
         "CustodyRoad" => "مصاريف طريق",
-        "OpsAdvance" => "سلفة نولون تشغيل",
+        "OpsAdvance" => "عهدة تشغيل",
         "VehicleExpense" => "مصروف سيارة",
         "FreightPayment" => "دفعة نولون",
-        _ => k
+        _ => "حركة مالية"
     };
 
     private static string ChipClass(string k) => k switch
@@ -726,11 +731,48 @@
         _ => "chip-gray"
     };
 
+    /* مراجع قابلة للضغط في قسم النولون: الرحلة لصفحتها، والحجز ومرجعه لطلب النقل — صفحة جديدة */
+    private RenderFragment RefLinks(StmtLine l) => builder =>
+    {
+        var seq = 0;
+        if (l.TripId is not null)
+        {
+            builder.OpenElement(seq++, "a");
+            builder.AddAttribute(seq++, "class", "stmtx-ref-link");
+            builder.AddAttribute(seq++, "href", $"/trips/new/{l.TripId}");
+            builder.AddAttribute(seq++, "target", "_blank");
+            builder.AddAttribute(seq++, "rel", "noopener");
+            builder.AddAttribute(seq++, "title", "فتح الرحلة في صفحة جديدة");
+            builder.AddContent(seq++, l.Ref);
+            builder.CloseElement();
+        }
+        else builder.AddContent(seq++, l.Ref);
+        foreach (var (text, title) in new[] { (l.SubRef, "فتح طلب النقل والحجز في صفحة جديدة"), (l.BookingRef, "مرجع الحجز المُدخل — فتح طلب النقل والحجز في صفحة جديدة") })
+        {
+            if (string.IsNullOrWhiteSpace(text) || (text == l.BookingRef && text == l.SubRef)) continue;
+            builder.AddContent(seq++, " · ");
+            if (l.OperationId is not null)
+            {
+                builder.OpenElement(seq++, "a");
+                builder.AddAttribute(seq++, "class", "stmtx-ref-link");
+                builder.AddAttribute(seq++, "href", $"/transport-requests/new/{l.OperationId}");
+                builder.AddAttribute(seq++, "target", "_blank");
+                builder.AddAttribute(seq++, "rel", "noopener");
+                builder.AddAttribute(seq++, "title", title);
+                builder.AddContent(seq++, text);
+                builder.CloseElement();
+            }
+            else builder.AddContent(seq++, text);
+        }
+    };
+
     private string DescOf(StmtLine l)
     {
         if (l.Kind == "OpeningBalance") return $"رصيد سابق كما في {l.Date:yyyy-MM-dd}";
         var parts = new[] { l.Plate, l.Driver,
-                l.SubRef is null ? null : $"حجز {l.SubRef}", l.Description }
+                l.SubRef is null ? null : $"حجز {l.SubRef}",
+                string.IsNullOrWhiteSpace(l.BookingRef) || l.BookingRef == l.SubRef ? null : $"مرجع الحجز {l.BookingRef}",
+                l.Description }
             .Where(x => !string.IsNullOrWhiteSpace(x));
         var d = string.Join(" · ", parts);
         return string.IsNullOrWhiteSpace(d) ? "—" : d;

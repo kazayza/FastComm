@@ -1,0 +1,153 @@
+diff --git a/src/FastCom.Client/Pages/TransportRequests.razor b/src/FastCom.Client/Pages/TransportRequests.razor
+index 20e7c32..8196950 100644
+--- a/src/FastCom.Client/Pages/TransportRequests.razor
++++ b/src/FastCom.Client/Pages/TransportRequests.razor
+@@ -628,7 +628,8 @@
+                 TripNumber = o.StartTripNumber ?? sid.ToString(),
+                 Status = "Assigned",
+                 DriverName = o.StartTripDriverName ?? "",
+-                VehiclePlate = o.StartTripVehiclePlate ?? ""
++                VehiclePlate = o.StartTripVehiclePlate ?? "",
++                PlannedStartAt = o.StartTripPlannedStartAt
+             });
+         if (o.CompleteTripId is long cid)
+             list.Add(new RequestTripAction
+@@ -677,6 +678,7 @@
+         public string? StartTripNumber { get; set; }
+         public string? StartTripDriverName { get; set; }
+         public string? StartTripVehiclePlate { get; set; }
++        public DateTime? StartTripPlannedStartAt { get; set; }
+         public long?   CompleteTripId     { get; set; }
+         public string? CompleteTripNumber { get; set; }
+         public string? CompleteTripDriverName { get; set; }
+diff --git a/src/FastCom.Server/Controllers/Finance/TreasuryController.cs b/src/FastCom.Server/Controllers/Finance/TreasuryController.cs
+index 1779442..db2a3e0 100644
+--- a/src/FastCom.Server/Controllers/Finance/TreasuryController.cs
++++ b/src/FastCom.Server/Controllers/Finance/TreasuryController.cs
+@@ -756,12 +756,12 @@ public class TreasuryController : ControllerBase
+         var trips = await _db.Trips.AsNoTracking()
+             .Where(t => !t.IsDeleted && vehicleIds.Contains(t.VehicleId) &&
+                         (t.ActualStartAt ?? t.ActualEndAt) != null &&
+-                        (t.ActualStartAt ?? t.ActualEndAt) < endD)
+-            .OrderBy(t => t.ActualStartAt ?? t.ActualEndAt)
++                        (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt) < endD)
++            .OrderBy(t => t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt)
+             .Select(t => new
+             {
+                 t.TripId, t.VehicleId,
+-                Date = (t.ActualStartAt ?? t.ActualEndAt)!.Value,
++                Date = (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt)!.Value,
+                 t.TripNumber,
+                 Freight = t.FreightAmount ?? 0m,
+                 BookingRef = _db.TripOperations
+diff --git a/src/FastCom.Server/Controllers/Finance/VehicleAccountsController.cs b/src/FastCom.Server/Controllers/Finance/VehicleAccountsController.cs
+index 5c63dbf..59f3c52 100644
+--- a/src/FastCom.Server/Controllers/Finance/VehicleAccountsController.cs
++++ b/src/FastCom.Server/Controllers/Finance/VehicleAccountsController.cs
+@@ -190,15 +190,19 @@ public class VehicleAccountsController : ControllerBase
+ 
+         /* ── الرحلات: النولون المتفق عليه + العهد مقسومة حسب النوع (#36) ── */
+         /* النولون يُعترف به من بدء الرحلة (السائق أخذ الطريق) لا من إنهائها فقط —
+-           فهو مستحق السائق الذي تُخصم منه السلف أثناء الرحلة نفسها */
++           فهو مستحق السائق الذي تُخصم منه السلف أثناء الرحلة نفسها.
++           تاريخ سطر النولون مستقل تمامًا عن تاريخ السلفة: البدء الفعلي
++           المؤكد، فإن غاب (رحلة أُنهيت دون ختم بدء) فالبدء المخطط،
++           فإن غاب فالإنهاء. لا تاريخ تسجيل ولا تاريخ عهدة أبدًا. */
+         var trips = await _db.Trips.AsNoTracking()
+             .Where(t => !t.IsDeleted && t.VehicleId == vehicleId &&
+                         (t.ActualStartAt ?? t.ActualEndAt) != null &&
+-                        (t.ActualStartAt ?? t.ActualEndAt) >= start && (t.ActualStartAt ?? t.ActualEndAt) < end)
+-            .OrderBy(t => t.ActualStartAt ?? t.ActualEndAt)
++                        (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt) >= start &&
++                        (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt) < end)
++            .OrderBy(t => t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt)
+             .Select(t => new
+             {
+-                Date = (t.ActualStartAt ?? t.ActualEndAt)!.Value,
++                Date = (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt)!.Value,
+                 t.TripNumber,
+                 Freight = (decimal?)(t.FreightAmount ?? 0m),
+                 BookingNumber = _db.TripOperations
+@@ -622,7 +626,8 @@ public class VehicleAccountsController : ControllerBase
+         var freight = await _db.Trips.AsNoTracking()
+             .Where(t => !t.IsDeleted && t.VehicleId == vehicleId &&
+                         (t.ActualStartAt ?? t.ActualEndAt) != null &&
+-                        (t.ActualStartAt ?? t.ActualEndAt) >= from && (t.ActualStartAt ?? t.ActualEndAt) < to)
++                        (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt) >= from &&
++                        (t.ActualStartAt ?? t.PlannedStartAt ?? t.ActualEndAt) < to)
+             .SumAsync(t => t.FreightAmount, ct) ?? 0;
+ 
+         var custody = await _db.DriverCustodies.AsNoTracking()
+diff --git a/src/FastCom.Server/Controllers/Operations/OperationsController.cs b/src/FastCom.Server/Controllers/Operations/OperationsController.cs
+index fff5cc6..2707a6f 100644
+--- a/src/FastCom.Server/Controllers/Operations/OperationsController.cs
++++ b/src/FastCom.Server/Controllers/Operations/OperationsController.cs
+@@ -163,6 +163,7 @@ public class OperationsController : ControllerBase
+         decimal RevenueNet, decimal RevenueTax, decimal ActualCost, DateTime CreatedAt,
+         decimal BillableRevenue,
+         long? StartTripId, string? StartTripNumber, string? StartTripDriverName, string? StartTripVehiclePlate,
++        DateTime? StartTripPlannedStartAt,
+         long? CompleteTripId, string? CompleteTripNumber, string? CompleteTripDriverName, string? CompleteTripVehiclePlate,
+         bool CanCloseOp);
+ 
+@@ -213,6 +214,14 @@ _db.TripOperations.Count(to => to.OperationId == o.OperationId && to.Status != "
+                                  && (to.Trip.Status == "Planned" || to.Trip.Status == "Assigned"))
+                     .OrderBy(to => to.Trip.PlannedStartAt ?? DateTime.MaxValue).ThenBy(to => to.TripId)
+                     .Select(to => to.Trip.Vehicle != null ? to.Trip.Vehicle.PlateNumber : null).FirstOrDefault(),
++                /* تاريخ بدء الرحلة المخطط — بدونه كان حوار تأكيد البدء يفتح
++                   بتاريخ اليوم فيُختم البدء الفعلي بيوم الضغط (يوم إضافة
++                   السلفة غالبًا) بدل تاريخ الرحلة */
++                _db.TripOperations
++                    .Where(to => to.OperationId == o.OperationId && to.Status != "Cancelled"
++                                 && (to.Trip.Status == "Planned" || to.Trip.Status == "Assigned"))
++                    .OrderBy(to => to.Trip.PlannedStartAt ?? DateTime.MaxValue).ThenBy(to => to.TripId)
++                    .Select(to => to.Trip.PlannedStartAt).FirstOrDefault(),
+                 _db.TripOperations
+                     .Where(to => to.OperationId == o.OperationId && to.Status != "Cancelled"
+                                  && to.Trip.Status == "Started")
+diff --git a/src/FastCom.Server/Controllers/ReportsController.cs b/src/FastCom.Server/Controllers/ReportsController.cs
+index 51081fd..321e6ad 100644
+--- a/src/FastCom.Server/Controllers/ReportsController.cs
++++ b/src/FastCom.Server/Controllers/ReportsController.cs
+@@ -448,16 +448,16 @@ public class ReportsController : ControllerBase
+             .ToListAsync(ct);
+ 
+         // ── نولون السائقين (تكلفة مباشرة لا تمر بجدول المصروفات) ──
+-        //    التعريف الموحد للاعتراف: من بدء الرحلة (ActualStartAt ?? ActualEndAt)
++        //    التعريف الموحد للاعتراف: من بدء الرحلة (ActualStartAt ?? PlannedStartAt ?? ActualEndAt)
+         //    وبتاريخ البدء تُنسب للفترة — نفسه في تقرير العمليات وكشف حساب السيارة
+         var freightTripsAll = await _db.Trips.AsNoTracking()
+             .Where(x => !x.IsDeleted && x.Status != "Cancelled"
+                         && (x.ActualStartAt != null || x.ActualEndAt != null)
+                         && x.FreightAmount != null && x.FreightAmount > 0)
+-            .Select(x => new { x.ActualStartAt, x.ActualEndAt, x.FreightAmount })
++            .Select(x => new { x.ActualStartAt, x.PlannedStartAt, x.ActualEndAt, x.FreightAmount })
+             .ToListAsync(ct);
+         var freightTrips = freightTripsAll
+-            .Select(x => new { Date = (x.ActualStartAt ?? x.ActualEndAt)!.Value, x.FreightAmount })
++            .Select(x => new { Date = (x.ActualStartAt ?? x.PlannedStartAt ?? x.ActualEndAt)!.Value, x.FreightAmount })
+             .Where(x => x.Date >= f && x.Date <= t)
+             .ToList();
+         var freightTotal = freightTrips.Sum(x => x.FreightAmount!.Value);
+@@ -2621,7 +2621,9 @@ public class ReportsController : ControllerBase
+ 
+         var freight = (await _db.Trips.AsNoTracking()
+             .Where(x => !x.IsDeleted && vehIds.Contains(x.VehicleId) &&
+-                        (x.ActualStartAt ?? x.ActualEndAt) != null && (x.ActualStartAt ?? x.ActualEndAt) >= f && (x.ActualStartAt ?? x.ActualEndAt) <= t)
++                        (x.ActualStartAt ?? x.ActualEndAt) != null &&
++                        (x.ActualStartAt ?? x.PlannedStartAt ?? x.ActualEndAt) >= f &&
++                        (x.ActualStartAt ?? x.PlannedStartAt ?? x.ActualEndAt) <= t)
+             .GroupBy(x => x.VehicleId)
+             .Select(g => new { VehicleId = g.Key, Total = g.Sum(x => (decimal?)x.FreightAmount) })
+             .ToListAsync(ct)).ToDictionary(x => x.VehicleId, x => x.Total ?? 0);
+@@ -2633,7 +2635,9 @@ public class ReportsController : ControllerBase
+            عهدة السائق وحدها فاختلف صافي السيارة بين الشاشتين */
+         var periodTrips = await _db.Trips.AsNoTracking()
+             .Where(x => !x.IsDeleted && vehIds.Contains(x.VehicleId) &&
+-                        (x.ActualStartAt ?? x.ActualEndAt) != null && (x.ActualStartAt ?? x.ActualEndAt) >= f && (x.ActualStartAt ?? x.ActualEndAt) <= t)
++                        (x.ActualStartAt ?? x.ActualEndAt) != null &&
++                        (x.ActualStartAt ?? x.PlannedStartAt ?? x.ActualEndAt) >= f &&
++                        (x.ActualStartAt ?? x.PlannedStartAt ?? x.ActualEndAt) <= t)
+             .Select(x => new { x.TripId, x.VehicleId })
+             .ToListAsync(ct);
+         var tripVeh  = periodTrips.ToDictionary(x => x.TripId, x => x.VehicleId);

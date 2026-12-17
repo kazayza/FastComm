@@ -65,7 +65,8 @@ public class ExpensesController : ControllerBase
         string? CreatedByName, string? PayBoxKind, string? PayBoxName,
         string? ReceiptTypeName, string? ReferenceNumber,
         string? TripDriverName = null, string? TripVehiclePlate = null,
-        string? EndCustomerName = null, string? CustodyStatus = null);
+        string? EndCustomerName = null, string? CustodyStatus = null,
+        bool IsFreightAdvance = false);
 
     public record Detail(long ExpenseId, string ExpenseNumber, int ExpenseTypeId,
         string? ExpenseDate, string? Description, decimal Amount, int? TaxRateId,
@@ -135,7 +136,8 @@ public class ExpensesController : ControllerBase
                         ? e.Operation.Booking.EndCustomer.NameAr
                         : e.Operation.Booking.EndCustomerName)
                     : null,
-                e.Custody != null ? e.Custody.Status : null))
+                e.Custody != null ? e.Custody.Status : null,
+                e.ExpenseType.IsFreightAdvance))
             .ToListAsync(ct);
 
         /* خزنة الصرف: للمصروف المباشر قيد الخزينة EXP:{رقم المصروف}،
@@ -224,11 +226,13 @@ public class ExpensesController : ControllerBase
         {
             ExpenseNumber   = await _numbers.NextAsync("EXPENSE", ct),
             BranchId        = branchId.Value,
-            OperationId     = req.OperationId,
-            TripId          = req.TripId,
+            /* النثرية بلا علاقة بعملية/رحلة/سائق/سيارة (نموذج المالك):
+               تُحفظ من العهدة فقط، فلا تدخل تكلفة عملية ولا كشف سيارة. */
+            OperationId     = PettyExpense.IsPetty(type) ? null : req.OperationId,
+            TripId          = PettyExpense.IsPetty(type) ? null : req.TripId,
             CustodyId       = req.CustodyId,
-            DriverId        = req.DriverId,
-            VehicleId       = req.VehicleId,
+            DriverId        = PettyExpense.IsPetty(type) ? null : req.DriverId,
+            VehicleId       = PettyExpense.IsPetty(type) ? null : req.VehicleId,
             SupplierId      = req.SupplierId,
             ExpenseTypeId   = req.ExpenseTypeId,
             ExpenseDate     = Dt(req.ExpenseDate),
@@ -350,11 +354,12 @@ public class ExpensesController : ControllerBase
         e.ExpenseDate     = Dt(req.ExpenseDate);
         e.Description     = B(req.Description);
         e.Amount          = req.Amount;
-        e.OperationId     = req.OperationId;
-        e.TripId          = req.TripId;
+        /* النثرية بلا روابط عملية/رحلة/سائق/سيارة — كما في الإنشاء. */
+        e.OperationId     = PettyExpense.IsPetty(type) ? null : req.OperationId;
+        e.TripId          = PettyExpense.IsPetty(type) ? null : req.TripId;
         e.CustodyId       = req.CustodyId;
-        e.DriverId        = req.DriverId;
-        e.VehicleId       = req.VehicleId;
+        e.DriverId        = PettyExpense.IsPetty(type) ? null : req.DriverId;
+        e.VehicleId       = PettyExpense.IsPetty(type) ? null : req.VehicleId;
         e.SupplierId      = req.SupplierId;
         e.TaxRateId       = req.TaxRateId;
         e.IsTaxDeductible = req.IsTaxDeductible ?? type.IsTaxDeductible;
@@ -710,7 +715,7 @@ public class ExpensesController : ControllerBase
             .FirstOrDefaultAsync(t => t.ExpenseTypeId == r.ExpenseTypeId && !t.IsDeleted, ct);
         if (type is null) return "نوع المصروف غير موجود";
 
-        if (r.OperationId is not null)
+        if (r.OperationId is not null && !PettyExpense.IsPetty(type))
         {
             if (!type.IsOperationCost)
                 return $"«{type.NameAr}» غير مخصص للتكاليف التشغيلية — الغى ربط العملية";
@@ -750,7 +755,7 @@ public class ExpensesController : ControllerBase
             if (linkChanged && cus.Status is not ("Open" or "PartiallySettled"))
                 return "العهدة مقدّمة للتسوية أو مغلقة — لايمكن ربطها بمصروف جديد";
 
-            if (cus.TripId is not null)
+            if (cus.TripId is not null && !PettyExpense.IsPetty(type))
             {
                 if (r.TripId is null)
                     return "المصروف المربوط بعهدة لابد ان يكون على رحلة العهدة نفسها";
@@ -771,7 +776,8 @@ public class ExpensesController : ControllerBase
                 • مصروف **تشغيلي** (`IsOperationCost = 1`) → لازم يتربط،
                   عشان يدخل في تكلفة العملية ويظهر في ربحيتها.
                 • مصروف **إداري** (`IsOperationCost = 0`) → الربط اختياري.           */
-        if (type.IsOperationCost && r.CustodyId is null &&
+        /* النثرية كالإداري: الربط غير مطلوب أصلًا (نموذج المالك 2026-12-17). */
+        if (type.IsOperationCost && !PettyExpense.IsPetty(type) && r.CustodyId is null &&
             r.OperationId is null && r.TripId is null && r.SupplierId is null)
             return $"«{type.NameAr}» مصروف تشغيلي — لازم يتربط بعملية أو رحلة أو مورد عشان يتحمل على مين";
 

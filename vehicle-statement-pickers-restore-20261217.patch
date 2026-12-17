@@ -1,0 +1,99 @@
+diff --git a/src/FastCom.Client/Pages/VehicleAccount.razor b/src/FastCom.Client/Pages/VehicleAccount.razor
+index 9069f32..585ceac 100644
+--- a/src/FastCom.Client/Pages/VehicleAccount.razor
++++ b/src/FastCom.Client/Pages/VehicleAccount.razor
+@@ -136,6 +136,84 @@
+         @* ── Toolbar ── *@
+         <div class="pay-toolbar">
+ 
++            <div class="va-filter-wrap">
++                <svg class="va-filter-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
++                    <rect x="1" y="3" width="15" height="13" rx="2"/>
++                    <path d="M16 8h4l3 3v5h-7V8z"/>
++                    <circle cx="5.5" cy="18.5" r="2.5"/>
++                    <circle cx="18.5" cy="18.5" r="2.5"/>
++                </svg>
++                <input type="text" class="va-filter-select va-filter-input"
++                       value="@_vehSearch"
++                       @oninput="OnVehSearchInput" @onfocus="() => _vehDdOpen = true" @onblur="() => _vehDdOpen = false"
++                       placeholder="اختر المركبة — ابحث برقم السيارة أو السائق أو المورد..." />
++                @if (_selectedVehicleId > 0 || !string.IsNullOrEmpty(_vehSearch))
++                {
++                    <button type="button" class="va-clear-btn" @onmousedown="ClearVehicle" title="مسح اختيار المركبة">✕</button>
++                }
++                @if (ShowVehDropdown)
++                {
++                    <div class="va-dd">
++                        @foreach (var v in VehMatches.Take(12))
++                        {
++                            <div class="va-dd-item" @onmousedown="() => PickVehicle(v)">
++                                <div class="va-dd-main">@v.PlateNumber <span class="va-dd-type">@v.VehicleType</span></div>
++                                @if (!string.IsNullOrWhiteSpace(VehicleSub(v)))
++                                {
++                                    <div class="va-dd-sub">@VehicleSub(v)</div>
++                                }
++                            </div>
++                        }
++                        @if (VehMatches.Count > 12)
++                        {
++                            <div class="va-dd-more">توجد @VehMatches.Count مركبة مطابقة — حدّد البحث أكثر للوصول إلى مركبة بعينها</div>
++                        }
++                    </div>
++                }
++                else if (_vehDdOpen && !string.IsNullOrWhiteSpace(_vehSearch) && VehMatches.Count == 0)
++                {
++                    <div class="va-dd"><div class="va-dd-empty">لا توجد مركبات مطابقة لهذا البحث</div></div>
++                }
++            </div>
++
++            <div class="va-filter-wrap">
++                <svg class="va-filter-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
++                    <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/>
++                    <circle cx="9" cy="7" r="4"/>
++                    <path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>
++                </svg>
++                <input type="text" class="va-filter-select va-filter-input"
++                       value="@_supSearch"
++                       @oninput="OnSupSearchInput" @onfocus="() => _supDdOpen = true" @onblur="() => _supDdOpen = false"
++                       placeholder="كشف مجمع بالمورد — ابحث باسم المورد..."
++                       title="كشف مجمع لكل مركبات المورد المالك" />
++                @if (_selectedSupplierId > 0 || !string.IsNullOrEmpty(_supSearch))
++                {
++                    <button type="button" class="va-clear-btn" @onmousedown="ClearSupplier" title="مسح اختيار المورد">✕</button>
++                }
++                @if (ShowSupDropdown)
++                {
++                    <div class="va-dd">
++                        @foreach (var sp in SupMatches.Take(12))
++                        {
++                            <div class="va-dd-item" @onmousedown="() => PickSupplier(sp)">
++                                <div class="va-dd-main">@sp.Label</div>
++                                <div class="va-dd-sub">كشف مجمع لكل مركبات هذا المورد</div>
++                            </div>
++                        }
++                        @if (SupMatches.Count > 12)
++                        {
++                            <div class="va-dd-more">يوجد @SupMatches.Count مورد مطابق — حدّد البحث أكثر</div>
++                        }
++                    </div>
++                }
++                else if (_supDdOpen && !string.IsNullOrWhiteSpace(_supSearch) && SupMatches.Count == 0)
++                {
++                    <div class="va-dd"><div class="va-dd-empty">لا يوجد مورد مطابق لهذا البحث</div></div>
++                }
++            </div>
++
++
+             @* الفترة: من تاريخ / إلى تاريخ (لا شهر) — الافتراضي الشهر الحالي *@
+             <div class="va-period">
+                 <div class="va-period-presets">
+@@ -1017,7 +1095,8 @@
+         try { _suppliers = await Http.GetFromJsonAsync<List<SupOpt>>("api/options/suppliers") ?? new(); }
+         catch { _suppliers = new(); }
+ 
+-        _selectedVehicleId = VehicleId > 0 ? VehicleId : (_vehicles.FirstOrDefault()?.VehicleId ?? 0);
++        /* لا اختيار افتراضي: تفتح الشاشة فارغة حتى يختار المستخدم مركبة أو موردًا، إلا بمعامل تنقل صريح */
++        _selectedVehicleId = VehicleId > 0 ? VehicleId : 0;
+         var sel = _vehicles.FirstOrDefault(v => v.VehicleId == _selectedVehicleId);
+         if (sel is not null) _vehSearch = sel.PlateNumber;
+         if (_selectedVehicleId > 0) await LoadAsync();

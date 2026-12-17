@@ -106,7 +106,9 @@ public class InvoicesController : ControllerBase
         /* #104 — تفاصيل كل عملية للطباعة (رقم الحجز المدخل + الحاويات) */
         List<OpPrintInfo>? OperationInfos = null,
         /* #108 — أرقام الحاويات اليدوية مفصولة من الملاحظات (قائمة أرقام نظيفة) */
-        List<string>? ManualContainers = null);
+        List<string>? ManualContainers = null,
+        /* الوكيل الملاحي مشتق من حجوزات عمليات الفاتورة (أسماء مميزة مفصولة) */
+        string? ShippingAgents = null);
 
     public record OpRef(long OperationId, string OperationNumber, string CustomerName,
         decimal RevenueNet, string? InvoiceNumber,
@@ -254,6 +256,7 @@ public class InvoicesController : ControllerBase
            #104 — يُعرض رقم الحجز كما كتبه المستخدم (BookingReference)، وعند
            خلوّه يسقط احتياطيًا إلى كود الحجز الداخلي للنظام. */
         string? bookingNumbers = null;
+        string? shippingAgents = null;
         List<OpPrintInfo> opInfos = new();
         if (invOpIds.Count > 0)
         {
@@ -263,10 +266,18 @@ public class InvoicesController : ControllerBase
                 {
                     o.OperationId,
                     o.OperationNumber,
+                    BookingId = o.BookingId!.Value,
                     o.Booking!.BookingReference,
-                    o.Booking.BookingNumber
+                    o.Booking.BookingNumber,
+                    AgentName = o.Booking.ShippingAgent != null
+                        ? o.Booking.ShippingAgent.NameAr : null
                 })
                 .ToListAsync(ct);
+
+            var agentList = bkRows.Select(x => x.AgentName?.Trim())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct().OrderBy(x => x).ToList();
+            if (agentList.Count > 0) shippingAgents = string.Join(" · ", agentList);
 
             string RefOf(string? reference, string number) =>
                 string.IsNullOrWhiteSpace(reference) ? number : reference.Trim();
@@ -275,24 +286,53 @@ public class InvoicesController : ControllerBase
                                .Distinct().OrderBy(x => x).ToList();
             if (bkList.Count > 0) bookingNumbers = string.Join(" · ", bkList);
 
-            /* #104 — أرقام حاويات كل عملية: من سجل الحاوية إن وُجد، وإلا من
-               نص الحاوية الذي سجّله المستخدم في تفاصيل الحجز. */
-            var contRows = await _db.OperationContainers.AsNoTracking()
-                .Where(oc => invOpIds.Contains(oc.OperationId))
-                .OrderBy(oc => oc.MovementSequence).ThenBy(oc => oc.OperationContainerId)
-                .Select(oc => new
+            /* أرقام حاويات كل عملية تُشتق من تفاصيل الحاويات الفعلية في حجز
+               العملية مباشرة، لا من نسخة العملية المنسوخة وقت إنشائها — فما
+               أُضيف إلى الحجز بعد إنشاء العملية يظهر في الفاتورة، وسطر
+               «2 حاوية» يعطي رقميه الفعليين كليهما. الرقم من سجل الحاوية إن
+               وُجد، وإلا من نص الحاوية في تفصيلة الحجز. */
+            var bookingIds = bkRows.Select(x => x.BookingId).Distinct().ToList();
+            var detailRows = await _db.BookingContainerDetails.AsNoTracking()
+                .Where(d => bookingIds.Contains(d.BookingContainerLine.BookingId))
+                .OrderBy(d => d.BookingContainerLine.LineNo)
+                .ThenBy(d => d.BookingContainerDetailId)
+                .Select(d => new
                 {
-                    oc.OperationId,
-                    Number = oc.Container != null ? oc.Container.ContainerNumber
-                           : oc.BookingContainerDetail != null ? oc.BookingContainerDetail.ContainerNumberText
-                           : null
+                    BookingId = d.BookingContainerLine.BookingId,
+                    Number = d.Container != null ? d.Container.ContainerNumber
+                           : d.ContainerNumberText
                 })
                 .ToListAsync(ct);
 
-            var contMap = contRows.Where(c => !string.IsNullOrWhiteSpace(c.Number))
-                .GroupBy(c => c.OperationId)
+            var byBooking = detailRows.Where(c => !string.IsNullOrWhiteSpace(c.Number))
+                .GroupBy(c => c.BookingId)
                 .ToDictionary(g => g.Key,
                               g => g.Select(c => c.Number!.Trim()).Distinct().ToList());
+
+            var contMap = bkRows
+                .Where(x => byBooking.ContainsKey(x.BookingId))
+                .ToDictionary(x => x.OperationId, x => byBooking[x.BookingId]);
+
+            /* عملية بلا حجز (أو حجز بلا تفاصيل): تُقرأ حاوياتها من نسخة
+               العملية نفسها حتى لا يختفي ما كان ظاهرًا. */
+            var fallbackOpIds = invOpIds.Where(id => !contMap.ContainsKey(id)).ToList();
+            if (fallbackOpIds.Count > 0)
+            {
+                var ocRows = await _db.OperationContainers.AsNoTracking()
+                    .Where(oc => fallbackOpIds.Contains(oc.OperationId))
+                    .OrderBy(oc => oc.MovementSequence).ThenBy(oc => oc.OperationContainerId)
+                    .Select(oc => new
+                    {
+                        oc.OperationId,
+                        Number = oc.Container != null ? oc.Container.ContainerNumber
+                               : oc.BookingContainerDetail != null ? oc.BookingContainerDetail.ContainerNumberText
+                               : null
+                    })
+                    .ToListAsync(ct);
+                foreach (var g in ocRows.Where(c => !string.IsNullOrWhiteSpace(c.Number))
+                             .GroupBy(c => c.OperationId))
+                    contMap[g.Key] = g.Select(c => c.Number!.Trim()).Distinct().ToList();
+            }
 
             var refMap = bkRows.ToDictionary(x => x.OperationId,
                                              x => RefOf(x.BookingReference, x.BookingNumber));
@@ -337,7 +377,8 @@ public class InvoicesController : ControllerBase
             i.GrandTotal, i.PaidAmount, i.GrandTotal - i.PaidAmount,
             i.Status, i.PaymentStatus, cleanNotes, originalNo, i.IssuedAt, i.CurrencyCode,
             bookingNumbers, opInfos,
-            ManualContainers: manualContainers.Count > 0 ? manualContainers : null);
+            ManualContainers: manualContainers.Count > 0 ? manualContainers : null,
+            ShippingAgents: shippingAgents);
 
         return Ok(new
         {
