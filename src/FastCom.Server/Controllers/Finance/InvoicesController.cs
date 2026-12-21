@@ -60,7 +60,13 @@ public class InvoicesController : ControllerBase
     public record InvoiceUpsert(int CustomerId, string? InvoiceDate, string? DueDate,
         string? Notes, List<LineIn>? Items, List<long>? OperationIds,
         /* #108 — أرقام الحاويات اليدوية (اختياري) — تُدمج في الملاحظات عند الحفظ */
-        string? ContainersText = null);
+        string? ContainersText = null,
+        /* بيانات التحويل اليدوية للفاتورة المحوّلة من مورد: نص حر اختياري
+           يظهر في الطباعة كما كُتب. في التعديل: الثلاثة null معًا = إبقاء
+           المخزن، وقيمة مرسلة (ولو فارغة) = اعتمادها ومسح الفارغ منها. */
+        string? ManualEndCustomer = null,
+        string? ManualBookingNumber = null,
+        string? ManualShippingAgent = null);
 
     public record CreditNoteRequest(long OriginalInvoiceId, string? ReasonCode,
         string? InvoiceDate, string? Notes, List<LineIn>? Items);
@@ -107,8 +113,13 @@ public class InvoicesController : ControllerBase
         List<OpPrintInfo>? OperationInfos = null,
         /* #108 — أرقام الحاويات اليدوية مفصولة من الملاحظات (قائمة أرقام نظيفة) */
         List<string>? ManualContainers = null,
-        /* الوكيل الملاحي مشتق من حجوزات عمليات الفاتورة (أسماء مميزة مفصولة) */
-        string? ShippingAgents = null);
+        /* الوكيل الملاحي مشتق من حجوزات عمليات الفاتورة (أسماء مميزة مفصولة)،
+           وعند غيابه يُعرض اليدوي من بيانات التحويل */
+        string? ShippingAgents = null,
+        /* بيانات التحويل اليدوية كما خُزنت (لإعادة تعبئة نموذج التعديل) */
+        string? ManualEndCustomer = null,
+        string? ManualBookingNumber = null,
+        string? ManualShippingAgent = null);
 
     public record OpRef(long OperationId, string OperationNumber, string CustomerName,
         decimal RevenueNet, string? InvoiceNumber,
@@ -249,6 +260,11 @@ public class InvoicesController : ControllerBase
                     : null)
             ).FirstOrDefaultAsync(x => x != null, ct);
         }
+        /* بيانات التحويل اليدوية (فاتورة محوّلة بلا عملية): تملأ الفراغ فقط،
+           والمشتق من حجوزات العمليات يغلب دائمًا فلا تتغير فاتورة قائمة */
+        var storedParts = ContainerNotes.ExtractAll(i.Notes);
+        var manualInfo = storedParts.Info;
+        displayCustomerName ??= manualInfo?.EndCustomer;
         displayCustomerName ??= cust?.NameAr ?? "—";
 
         /* #102 — أرقام الحجوزات: الفاتورة ← عمليات ← حجز. ‏Distinct لأن أكتر من
@@ -367,8 +383,10 @@ public class InvoicesController : ControllerBase
 
         /* #108 — فصل الحاويات اليدوية من الملاحظات: العميل يستلم ملاحظات نظيفة
            والأرقام قائمة مستقلة للطباعة والتفاصيل ونموذج التعديل */
-        var (cleanNotes, containersText) = ContainerNotes.Extract(i.Notes);
-        var manualContainers = ContainerNotes.SplitNumbers(containersText);
+        var cleanNotes = storedParts.CleanNotes;
+        var manualContainers = ContainerNotes.SplitNumbers(storedParts.ContainersText);
+        bookingNumbers ??= manualInfo?.BookingNumber;
+        shippingAgents ??= manualInfo?.ShippingAgent;
 
         var detail = new Detail(i.InvoiceId, i.InvoiceNumber, i.DocumentTypeCode, i.InvoiceType,
             i.CustomerId, cust?.NameAr ?? "—", cust?.TaxNumber,
@@ -378,7 +396,10 @@ public class InvoicesController : ControllerBase
             i.Status, i.PaymentStatus, cleanNotes, originalNo, i.IssuedAt, i.CurrencyCode,
             bookingNumbers, opInfos,
             ManualContainers: manualContainers.Count > 0 ? manualContainers : null,
-            ShippingAgents: shippingAgents);
+            ShippingAgents: shippingAgents,
+            ManualEndCustomer: manualInfo?.EndCustomer,
+            ManualBookingNumber: manualInfo?.BookingNumber,
+            ManualShippingAgent: manualInfo?.ShippingAgent);
 
         return Ok(new
         {
@@ -606,7 +627,8 @@ public class InvoicesController : ControllerBase
             PaymentStatus    = "Unpaid",
             CurrencyCode     = "EGP",
             /* #108 — دمج الحاويات اليدوية في الملاحظات (الطول مُتحقق منه في ValidateAsync) */
-            Notes            = ContainerNotes.Compose(B(req.Notes), req.ContainersText),
+            Notes            = ContainerNotes.Compose(B(req.Notes), req.ContainersText,
+                                   null, InfoOf(req)),
             CreatedBy        = CurrentUserId()
         };
         // 🔴 Atomicity: الفاتورة + البنود + الربط بالعمليات في معاملة واحدة
@@ -677,9 +699,20 @@ public class InvoicesController : ControllerBase
            إلا للفاتورة المحوّلة أو الحاملة لحاويات أصلًا، فغيابه من الطلب
            ليس مسحًا. تُستكمل القيمة الفعلية من المخزن قبل التحقق والدمج —
            أما سلسلة فارغة صريحة فتعني مسح الكتلة كما في #108. */
-        var effective = req.ContainersText is null
-            ? req with { ContainersText = ContainerNotes.Extract(inv.Notes).ContainersText }
-            : req;
+        var stored = ContainerNotes.ExtractAll(inv.Notes);
+        var effective = req;
+        if (effective.ContainersText is null)
+            effective = effective with { ContainersText = stored.ContainersText };
+        if (effective.ManualEndCustomer is null
+            && effective.ManualBookingNumber is null
+            && effective.ManualShippingAgent is null
+            && stored.Info is not null)
+            effective = effective with
+            {
+                ManualEndCustomer   = stored.Info.EndCustomer,
+                ManualBookingNumber = stored.Info.BookingNumber,
+                ManualShippingAgent = stored.Info.ShippingAgent
+            };
 
         var err = await ValidateAsync(effective, isCredit: false, excludeInvoiceId: id, ct);
         if (err is not null) return BadRequest(new { message = err });
@@ -704,7 +737,8 @@ public class InvoicesController : ControllerBase
             inv.DueDate     = Dn(req.DueDate) ?? inv.DueDate;
             /* #108+#109 — دمج الحاويات اليدوية في الملاحظات بالقيمة الفعلية
                (المُرسلة أو المحفوظة من المخزن — الطول مُتحقق منه في ValidateAsync) */
-            inv.Notes       = ContainerNotes.Compose(B(effective.Notes), effective.ContainersText);
+            inv.Notes       = ContainerNotes.Compose(B(effective.Notes), effective.ContainersText,
+                                  null, InfoOf(effective));
 
             var rates = await RatesAsync(req.Items!, ct);
             AddLines(inv, req.Items!, rates);
@@ -1267,6 +1301,10 @@ public class InvoicesController : ControllerBase
             .ToDictionaryAsync(t => t.TaxRateId, t => t.Rate, ct);
     }
 
+    /// <summary>بيانات التحويل اليدوية من طلب الحفظ (نص حر كما كُتب).</summary>
+    private static ContainerNotes.ConversionInfo? InfoOf(InvoiceUpsert r) =>
+        new(r.ManualEndCustomer, r.ManualBookingNumber, r.ManualShippingAgent);
+
     private async Task<string?> ValidateAsync(InvoiceUpsert? r, bool isCredit,
         long? excludeInvoiceId, CancellationToken ct)
     {
@@ -1276,9 +1314,9 @@ public class InvoicesController : ControllerBase
         if (r.Items.Count > 200) return "بنود كتير — 200 بند أقصى حد";
 
         /* #108 — حد عمود الملاحظات (1000) بعد دمج كتلة الحاويات اليدوية */
-        var composedNotes = ContainerNotes.Compose(B(r.Notes), r.ContainersText);
+        var composedNotes = ContainerNotes.Compose(B(r.Notes), r.ContainersText, null, InfoOf(r));
         if (composedNotes is { Length: > ContainerNotes.MaxLength })
-            return "النص الكلي للملاحظات والحاويات تجاوز الحد المسموح — اختصر الملاحظات";
+            return "النص الكلي للملاحظات والحاويات وبيانات التحويل تجاوز الحد المسموح — اختصر الملاحظات";
 
         var cust = await _db.Customers.AsNoTracking()
             .FirstOrDefaultAsync(c => c.CustomerId == r.CustomerId && !c.IsDeleted, ct);

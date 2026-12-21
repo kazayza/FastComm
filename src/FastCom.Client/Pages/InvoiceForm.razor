@@ -430,6 +430,34 @@
                                     اختياري — كل رقم في سطر
                                 </div>
                             </div>
+
+                            @* بيانات التحويل اليدوية: نص حر اختياري يظهر في
+                               الطباعة كما يُكتب — العميل النهائي في «فاتورة إلى»،
+                               والتوكيل تحت اسم العميل، ورقم البوكينج بجانب رقم الحجز *@
+                            <div class="tab-section-sub-head">
+                                بيانات التحويل (اختياري)
+                            </div>
+                            <div class="form-field">
+                                <label class="field-label">العميل النهائي</label>
+                                <input class="field-input" disabled="@Locked"
+                                       placeholder="اسم العميل النهائي كما يظهر في الطباعة"
+                                       value="@_f.ManualEndCustomer"
+                                       @onchange="e => _f.ManualEndCustomer = OptStr(e.Value)" />
+                            </div>
+                            <div class="form-field">
+                                <label class="field-label">رقم البوكينج</label>
+                                <input class="field-input" disabled="@Locked"
+                                       placeholder="رقم البوكينج كما يظهر في الطباعة"
+                                       value="@_f.ManualBookingNumber"
+                                       @onchange="e => _f.ManualBookingNumber = OptStr(e.Value)" />
+                            </div>
+                            <div class="form-field">
+                                <label class="field-label">التوكيل الملاحي</label>
+                                <input class="field-input" disabled="@Locked"
+                                       placeholder="اسم التوكيل الملاحي كما يظهر في الطباعة"
+                                       value="@_f.ManualShippingAgent"
+                                       @onchange="e => _f.ManualShippingAgent = OptStr(e.Value)" />
+                            </div>
                             }
 
                         </div>
@@ -1771,7 +1799,10 @@
             _status = e.Invoice.Status;
             /* #109 — حقل الحاويات اليدوية يظهر عند التعديل فقط إن كانت
                الفاتورة تحمل حاويات يدوية أصلًا (فاتورة محوّلة) */
-            _showContainersField = e.Invoice.ManualContainers is { Count: > 0 };
+            _showContainersField = e.Invoice.ManualContainers is { Count: > 0 }
+                || !string.IsNullOrWhiteSpace(e.Invoice.ManualEndCustomer)
+                || !string.IsNullOrWhiteSpace(e.Invoice.ManualBookingNumber)
+                || !string.IsNullOrWhiteSpace(e.Invoice.ManualShippingAgent);
             _f = new Form
             {
                 CustomerId  = e.Invoice.CustomerId,
@@ -1781,6 +1812,9 @@
                 /* #108 — إعادة بناء نص الحاويات اليدوية من القائمة (سطر لكل رقم) */
                 ContainersText = e.Invoice.ManualContainers is { Count: > 0 }
                     ? string.Join("\n", e.Invoice.ManualContainers) : null,
+                ManualEndCustomer   = e.Invoice.ManualEndCustomer,
+                ManualBookingNumber = e.Invoice.ManualBookingNumber,
+                ManualShippingAgent = e.Invoice.ManualShippingAgent,
                 Items       = e.Items.Select(x => x.ToForm()).ToList()
             };
             _customerSearch = e.Invoice.CustomerName;
@@ -2187,6 +2221,10 @@
                    «اترك كتلة الحاويات المخزنة كما هي»، وعند الإنشاء لا كتلة.
                    والحقل ظاهر ⇒ تُرسل قيمته دائمًا (فارغة صريحة = مسح). */
                 containersText = _showContainersField ? _f.ContainersText : null,
+                /* الحقول ظاهرة ⇒ تُرسل دائمًا (فارغ صريح = مسح)، ومخفية ⇒ null = إبقاء المخزن */
+                manualEndCustomer   = _showContainersField ? (_f.ManualEndCustomer ?? "") : null,
+                manualBookingNumber = _showContainersField ? (_f.ManualBookingNumber ?? "") : null,
+                manualShippingAgent = _showContainersField ? (_f.ManualShippingAgent ?? "") : null,
                 items = _f.Items.Select(l => new
                 {
                     operationId = l.OperationId, 
@@ -2283,6 +2321,10 @@
         public string?        Notes       { get; set; }
         /* #108 — أرقام الحاويات اليدوية */
         public string?        ContainersText { get; set; }
+        /* بيانات التحويل اليدوية (نص حر) */
+        public string?        ManualEndCustomer   { get; set; }
+        public string?        ManualBookingNumber { get; set; }
+        public string?        ManualShippingAgent { get; set; }
         public List<LineForm> Items       { get; set; } = new();
     }
 
@@ -2462,6 +2504,9 @@
         public string? Notes         { get; set; }
         /* #108 — أرقام الحاويات اليدوية (من الخادم كقائمة) */
         public List<string>? ManualContainers { get; set; }
+        public string? ManualEndCustomer   { get; set; }
+        public string? ManualBookingNumber { get; set; }
+        public string? ManualShippingAgent { get; set; }
     }
 
     public class Envelope

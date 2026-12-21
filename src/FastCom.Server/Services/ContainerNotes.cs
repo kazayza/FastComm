@@ -30,14 +30,31 @@ public static class ContainerNotes
     /// <summary>‏#109 — سطر العنوان الذي يفتتح كتلة ختم التحويل داخل ملاحظات فاتورة المورد.</summary>
     public const string StampMarker = "حُوّلت إلى فاتورة عميل:";
 
+    /// <summary>سطر العنوان الذي يفتتح كتلة بيانات التحويل داخل ملاحظات فاتورة العميل
+    /// المحوّلة من فاتورة مورد: العميل النهائي ورقم البوكينج والتوكيل الملاحي،
+    /// نصًا حرًا كما كتبه المستخدم ليظهر في الطباعة كما هو.</summary>
+    public const string InfoMarker = "بيانات التحويل:";
+    public const string EndCustomerLabel = "العميل النهائي:";
+    public const string BookingNumberLabel = "رقم البوكينج:";
+    public const string ShippingAgentLabel = "التوكيل الملاحي:";
+
     /// <summary>حد عمود الملاحظات في القاعدة (StringLength 1000).</summary>
     public const int MaxLength = 1000;
 
     /// <summary>‏#109 — ختم تحويل فاتورة مورد إلى فاتورة عميل (رقم الفاتورة + تاريخ التحويل).</summary>
     public record ConversionStamp(string InvoiceNumber, string Date);
 
-    /// <summary>نتيجة الفصل الكامل: ملاحظات نظيفة + نص الحاويات + ختم التحويل.</summary>
-    public record Parts(string? CleanNotes, string? ContainersText, ConversionStamp? Stamp);
+    /// <summary>بيانات التحويل اليدوية على فاتورة العميل المحوّلة (نص حر، كلها اختيارية).</summary>
+    public record ConversionInfo(string? EndCustomer, string? BookingNumber, string? ShippingAgent)
+    {
+        public bool IsEmpty => string.IsNullOrWhiteSpace(EndCustomer)
+                            && string.IsNullOrWhiteSpace(BookingNumber)
+                            && string.IsNullOrWhiteSpace(ShippingAgent);
+    }
+
+    /// <summary>نتيجة الفصل الكامل: ملاحظات نظيفة + نص الحاويات + ختم التحويل + بيانات التحويل.</summary>
+    public record Parts(string? CleanNotes, string? ContainersText, ConversionStamp? Stamp,
+        ConversionInfo? Info = null);
 
     /// <summary>
     /// يفصل الملاحظات المخزّنة إلى (ملاحظات نظيفة، نص الحاويات).
@@ -60,33 +77,33 @@ public static class ContainerNotes
 
         var lines = notes.Split('\n');
 
-        var cIdx = -1;
-        var sIdx = -1;
+        var markers = new[] { Marker, StampMarker, InfoMarker };
+        var idxOf = new Dictionary<string, int>();
         for (var idx = 0; idx < lines.Length; idx++)
         {
             var t = lines[idx].Trim();
-            if (cIdx < 0 && t == Marker) cIdx = idx;
-            if (sIdx < 0 && t == StampMarker) sIdx = idx;
+            foreach (var m in markers)
+                if (t == m && !idxOf.ContainsKey(m)) idxOf[m] = idx;
         }
 
-        if (cIdx < 0 && sIdx < 0) return new Parts(notes, null, null);
+        if (idxOf.Count == 0) return new Parts(notes, null, null);
 
-        var firstBlock = Math.Min(cIdx < 0 ? int.MaxValue : cIdx,
-                                  sIdx < 0 ? int.MaxValue : sIdx);
+        var firstBlock = idxOf.Values.Min();
         var clean = string.Join("\n", lines.Take(firstBlock)).TrimEnd();
 
-        string? BlockContent(int markerIdx, int otherIdx)
+        string? BlockContent(string marker)
         {
-            if (markerIdx < 0) return null;
-            var end = otherIdx > markerIdx ? otherIdx : lines.Length;
+            if (!idxOf.TryGetValue(marker, out var markerIdx)) return null;
+            var end = idxOf.Values.Where(v => v > markerIdx)
+                        .DefaultIfEmpty(lines.Length).Min();
             var text = string.Join("\n", lines.Skip(markerIdx + 1).Take(end - markerIdx - 1)).Trim();
             return text.Length == 0 ? null : text;
         }
 
-        var containers = BlockContent(cIdx, sIdx);
+        var containers = BlockContent(Marker);
 
         ConversionStamp? stamp = null;
-        var stampText = BlockContent(sIdx, cIdx);
+        var stampText = BlockContent(StampMarker);
         if (stampText is not null)
         {
             var sLines = stampText.Split('\n')
@@ -100,7 +117,42 @@ public static class ContainerNotes
             }
         }
 
-        return new Parts(clean.Length == 0 ? null : clean, containers, stamp);
+        ConversionInfo? info = null;
+        var infoText = BlockContent(InfoMarker);
+        if (infoText is not null)
+        {
+            string? endCustomer = null, bookingNumber = null, shippingAgent = null;
+            foreach (var raw in infoText.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith(EndCustomerLabel))
+                    endCustomer = NullIfEmpty(line[EndCustomerLabel.Length..]);
+                else if (line.StartsWith(BookingNumberLabel))
+                    bookingNumber = NullIfEmpty(line[BookingNumberLabel.Length..]);
+                else if (line.StartsWith(ShippingAgentLabel))
+                    shippingAgent = NullIfEmpty(line[ShippingAgentLabel.Length..]);
+            }
+            var parsed = new ConversionInfo(endCustomer, bookingNumber, shippingAgent);
+            if (!parsed.IsEmpty) info = parsed;
+        }
+
+        return new Parts(clean.Length == 0 ? null : clean, containers, stamp, info);
+    }
+
+    private static string? NullIfEmpty(string value)
+    {
+        var t = value.Trim();
+        return t.Length == 0 ? null : t;
+    }
+
+    /// <summary>قيمة نص حر في سطر واحد: الأسطر الداخلية تصير مسافة حتى لا تكسر الكتلة.</summary>
+    private static string? OneLine(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var t = string.Join(" ", value.Split(new[] { '\n', '\r' },
+            StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim())
+            .Where(x => x.Length > 0));
+        return t.Length == 0 ? null : t;
     }
 
     /// <summary>
@@ -119,7 +171,16 @@ public static class ContainerNotes
     /// <c>null</c> يحذف كتلة الختم؛ وتمرير نص حاويات خالٍ يحذف كتلة الحاويات.
     /// </summary>
     public static string? Compose(string? cleanNotes, string? containersText,
-        ConversionStamp? stamp)
+        ConversionStamp? stamp) =>
+        Compose(cleanNotes, containersText, stamp, null);
+
+    /// <summary>
+    /// الدمج الكامل مع بيانات التحويل اليدوية (فاتورة عميل محوّلة): ملاحظات
+    /// نظيفة + كتلة الحاويات + كتلة بيانات التحويل + كتلة الختم، بهذا الترتيب.
+    /// بيانات خالية تحذف كتلتها؛ وكل قيمة تُحفظ سطرًا واحدًا كما كُتبت.
+    /// </summary>
+    public static string? Compose(string? cleanNotes, string? containersText,
+        ConversionStamp? stamp, ConversionInfo? info)
     {
         var result = (string?)null;
 
@@ -131,6 +192,19 @@ public static class ContainerNotes
         {
             var block = Marker + "\n" + string.Join("\n", numbers);
             result = result is null ? block : result + "\n" + block;
+        }
+
+        if (info is not null && !info.IsEmpty)
+        {
+            var infoLines = new List<string> { InfoMarker };
+            if (OneLine(info.EndCustomer) is { } ec) infoLines.Add(EndCustomerLabel + " " + ec);
+            if (OneLine(info.BookingNumber) is { } bn) infoLines.Add(BookingNumberLabel + " " + bn);
+            if (OneLine(info.ShippingAgent) is { } sa) infoLines.Add(ShippingAgentLabel + " " + sa);
+            if (infoLines.Count > 1)
+            {
+                var block = string.Join("\n", infoLines);
+                result = result is null ? block : result + "\n" + block;
+            }
         }
 
         if (stamp is not null && !string.IsNullOrWhiteSpace(stamp.InvoiceNumber))
