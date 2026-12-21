@@ -80,6 +80,12 @@ public class TripsController : ControllerBase
     public record DetailResponse(Detail Trip, List<OpLine> Operations, List<AllocLine> Allocations);
 
     public record StartRequest(string? ActualStartAt, string? StartOdometer);
+
+    /* تصحيح نولون رحلة مكتملة — للأدمن فقط، بسبب إلزامي وسجل تدقيق.
+       يُعدَّل النولون نفسه والمبيت والتحويلة كلٌّ على حدة، أيًّا منها أو جميعها.
+       FreightAmount المحفوظ هو الإجمالي (نولون + مبيت + تحويلة). */
+    public record FreightCorrectionRequest(decimal? NewFreightBaseAmount,
+        decimal? NewOvernightAmount, decimal? NewTransferAmount, string? Reason);
     public record CompleteRequest(string? ActualEndAt, string? EndOdometer);
     public record DistributeRequest(string Basis, List<AllocInput>? Manual);
     public record AllocInput(long OperationId, decimal Percent);
@@ -351,6 +357,132 @@ public class TripsController : ControllerBase
         }
 
         return Ok(new { message = "✅ تم حفظ التعديل" });
+    }
+
+    // ═══════════════ تصحيح نولون رحلة مكتملة (أدمن فقط) ═══════════════
+
+    private async Task<(decimal Settled, string? DraftInvoice, string? BlockingInvoice)>
+        FreightCorrectionFactsAsync(long tripId, CancellationToken ct)
+    {
+        /* ما سُوّي فعلًا من سلفة النولون: حركات FreightSettle على عهد الرحلة
+           + سلف نولون مدفوعة من عهد تشغيل (تُخصم في كشف السيارة) */
+        var settledCustody = await _db.CustodyTransactions.AsNoTracking()
+            .Where(x => x.TransactionType == "FreightSettle" &&
+                        x.Custody != null && x.Custody.TripId == tripId && !x.Custody.IsDeleted)
+            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
+        var settledOps = await _db.Expenses.AsNoTracking()
+            .Where(e => !e.IsDeleted && e.TripId == tripId && e.CustodyId != null &&
+                        e.ExpenseType.IsFreightAdvance && e.Status != "Cancelled")
+            .SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
+
+        var invoices = await _db.SupplierInvoiceItems.AsNoTracking()
+            .Where(i => i.TripId == tripId && i.SupplierInvoice != null &&
+                        !i.SupplierInvoice.IsDeleted && i.SupplierInvoice.Status != "Cancelled")
+            .Select(i => new { i.SupplierInvoice!.SupplierInvoiceNumber,
+                               i.SupplierInvoice.Status, i.SupplierInvoice.PaidAmount })
+            .Distinct().ToListAsync(ct);
+        var blocking = invoices.FirstOrDefault(i => i.Status != "Draft" || i.PaidAmount > 0);
+        var draft = invoices.FirstOrDefault(i => i.Status == "Draft" && i.PaidAmount <= 0);
+        return (settledCustody + settledOps, draft?.SupplierInvoiceNumber,
+                blocking?.SupplierInvoiceNumber);
+    }
+
+    [HttpGet("{id:long}/freight-correction-info")]
+    public async Task<IActionResult> FreightCorrectionInfo(long id, CancellationToken ct)
+    {
+        if (!User.IsInRole("ADMIN"))
+            return StatusCode(403, new { message = "تصحيح نولون رحلة مكتملة للأدمن فقط" });
+        var t = await _db.Trips.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.TripId == id && !x.IsDeleted, ct);
+        if (t is null) return NotFound(new { message = "الرحلة غير موجودة" });
+        var (settled, draft, blocking) = await FreightCorrectionFactsAsync(id, ct);
+        return Ok(new
+        {
+            tripNumber = t.TripNumber, status = t.Status,
+            freightAmount = t.FreightAmount ?? 0m,
+            freightBaseAmount = (t.FreightAmount ?? 0m)
+                - (t.OvernightAmount ?? 0m) - (t.TransferAmount ?? 0m),
+            overnightAmount = t.OvernightAmount ?? 0m,
+            transferAmount = t.TransferAmount ?? 0m,
+            settledAdvance = settled,
+            draftInvoiceNumber = draft,
+            blockingInvoiceNumber = blocking
+        });
+    }
+
+    [HttpPost("{id:long}/freight-correction")]
+    public async Task<IActionResult> FreightCorrection(
+        long id, [FromBody] FreightCorrectionRequest req, CancellationToken ct)
+    {
+        if (!User.IsInRole("ADMIN"))
+            return StatusCode(403, new { message = "تصحيح نولون رحلة مكتملة للأدمن فقط" });
+        var reason = B(req.Reason);
+        if (reason is null)
+            return BadRequest(new { message = "سبب التصحيح إلزامي" });
+        if (req.NewFreightBaseAmount is null || req.NewFreightBaseAmount < 0)
+            return BadRequest(new { message = "مبلغ النولون يجب ألا يقل عن صفر" });
+        if (req.NewOvernightAmount is null || req.NewOvernightAmount < 0)
+            return BadRequest(new { message = "مبلغ المبيت يجب ألا يقل عن صفر" });
+        if (req.NewTransferAmount is null || req.NewTransferAmount < 0)
+            return BadRequest(new { message = "مبلغ التحويلة يجب ألا يقل عن صفر" });
+
+        var t = await _db.Trips.FirstOrDefaultAsync(x => x.TripId == id && !x.IsDeleted, ct);
+        if (t is null) return NotFound(new { message = "الرحلة غير موجودة" });
+        if (t.Status != "Completed")
+            return BadRequest(new { message = t.Status == "Cancelled"
+                ? "الرحلة ملغية — لا يُصحَّح نولونها"
+                : "الرحلة لم تكتمل بعد — عدّل النولون من الشاشة مباشرة" });
+
+        var oldOvernight = t.OvernightAmount ?? 0m;
+        var oldTransfer = t.TransferAmount ?? 0m;
+        var oldAmount = t.FreightAmount ?? 0m;
+        var oldFreightBase = oldAmount - oldOvernight - oldTransfer;
+        var newFreightBase = req.NewFreightBaseAmount.Value;
+        var newOvernight = req.NewOvernightAmount.Value;
+        var newTransfer = req.NewTransferAmount.Value;
+        var newAmount = newFreightBase + newOvernight + newTransfer;
+        if (newAmount <= 0)
+            return BadRequest(new { message = "إجمالي حساب السيارة الجديد يجب أن يكون أكبر من صفر" });
+        if (newFreightBase == oldFreightBase && newOvernight == oldOvernight
+            && newTransfer == oldTransfer)
+            return BadRequest(new { message = "لا تغيير في أي مبلغ — عدّل النولون أو المبيت أو التحويلة" });
+
+        var (settled, draft, blocking) = await FreightCorrectionFactsAsync(id, ct);
+        if (blocking is not null)
+            return BadRequest(new { message =
+                $"الرحلة داخلة في فاتورة نقل مورد معتمدة أو مدفوعة ({blocking}) — التصحيح ممنوع حتى تُعالج الفاتورة" });
+        if (newAmount < settled)
+            return BadRequest(new { message =
+                $"المبلغ الجديد ({newAmount:N2} ج.م) أقل مما سُوّي أو دُفع من سلفة النولون ({settled:N2} ج.م)" });
+
+        t.FreightAmount = newAmount;
+        t.OvernightAmount = newOvernight > 0 ? newOvernight : null;
+        t.TransferAmount = newTransfer > 0 ? newTransfer : null;
+        t.UpdatedAt = DateTime.UtcNow;
+        t.UpdatedBy = CurrentUserId();
+        await _db.SaveChangesAsync(ct);
+
+        /* الكشوف والتقارير وتكلفة العملية تُشتق حيًا من مبلغ الرحلة،
+           فلا سجل تابع يُعاد حسابه؛ فاتورة المسودة وحدها لا تتغير تلقائيًا */
+        await _audit.LogAsync(AuditActions.Update, "Trip", t.TripId.ToString(),
+            oldValues: "{\"FreightBaseAmount\":" + oldFreightBase.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"OvernightAmount\":" + oldOvernight.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"TransferAmount\":" + oldTransfer.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"FreightAmount\":" + oldAmount.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}",
+            newValues: "{\"FreightBaseAmount\":" + newFreightBase.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"OvernightAmount\":" + newOvernight.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"TransferAmount\":" + newTransfer.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"FreightAmount\":" + newAmount.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}",
+            description: $"تصحيح نولون رحلة مكتملة {t.TripNumber}: النولون من {oldFreightBase:N2} إلى {newFreightBase:N2}، والمبيت من {oldOvernight:N2} إلى {newOvernight:N2}، والتحويلة من {oldTransfer:N2} إلى {newTransfer:N2}، والإجمالي من {oldAmount:N2} إلى {newAmount:N2} ج.م — السبب: {reason}",
+            ct: ct);
+
+        return Ok(new
+        {
+            message = $"تم تصحيح نولون الرحلة {t.TripNumber}: الإجمالي من {oldAmount:N2} إلى {newAmount:N2} ج.م",
+            oldAmount, newAmount, oldFreightBase, newFreightBase,
+            oldOvernight, newOvernight, oldTransfer, newTransfer, transferAmount = newTransfer,
+            draftInvoiceNumber = draft
+        });
     }
 
     /* 🔴 فحص تعارض الموارد: نفس العربية أو نفس السائق على رحلة تانية شغالة

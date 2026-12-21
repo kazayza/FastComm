@@ -943,6 +943,13 @@
                                                             @onclick="() => PullRouteFromRevenueAsync(ln)">اسحب الوجهات من بيانات النقل</button>
                                                     <button type="button" class="rf-btn rf-btn-primary" @onclick="() => SuggestLineFreightAsync(ln, true)">اقترح النولون</button>
                                                     <button type="button" class="rf-btn" @onclick="() => CheckLineConflictAsync(ln)">افحص التعارض</button>
+                                                    @if (ln.Trip.TripId is not null && ln.Trip.Status == "Completed")
+                                                    {
+                                                        @if (_user?.IsAdmin == true)
+                                                        { <button type="button" class="rf-btn rf-btn-primary" @onclick="() => OpenFreightCorrectionAsync(ln)">تعديل النولون</button> }
+                                                        else
+                                                        { <span class="field-hint">الرحلة مكتملة — تصحيح النولون للأدمن فقط</span> }
+                                                    }
                                                     @if (ln.Trip.TripId is not null && ln.Trip.Status is not "Completed" and not "Closed" and not "Cancelled")
                                                     {
                                                         @if (ln.Trip.Status is "Planned" or "Assigned")
@@ -1038,6 +1045,54 @@
     }
 </div>
 
+@if (_fcLine is not null)
+{
+    <div class="fc-overlay" @onclick="CloseFreightCorrection">
+        <div class="fc-dialog" @onclick:stopPropagation="true">
+            <div class="fc-title">تعديل نولون رحلة مكتملة</div>
+            <div class="fc-sub">رحلة @_fcLine.Trip.TripNumber — عدّل النولون أو المبيت أو التحويلة، أيًّا منها أو جميعها</div>
+            @if (_fcInfo is null)
+            { <div class="fc-note">جارٍ تحميل بيانات الرحلة...</div> }
+            else
+            {
+                <div class="fc-rows">
+                    <div><span>النولون الحالي</span><strong>@_fcInfo.FreightBaseAmount.ToString("N2") ج.م</strong></div>
+                    <div><span>المبيت الحالي</span><strong>@_fcInfo.OvernightAmount.ToString("N2") ج.م</strong></div>
+                    <div><span>التحويلة الحالية</span><strong>@_fcInfo.TransferAmount.ToString("N2") ج.م</strong></div>
+                    <div><span>إجمالي حساب السيارة الحالي</span><strong>@_fcInfo.FreightAmount.ToString("N2") ج.م</strong></div>
+                    <div><span>المسوّى أو المدفوع من سلفة النولون</span><strong>@_fcInfo.SettledAdvance.ToString("N2") ج.م</strong></div>
+                </div>
+                @if (_fcInfo.BlockingInvoiceNumber is not null)
+                { <div class="fc-alert fc-alert-error">الرحلة داخلة في فاتورة نقل مورد معتمدة أو مدفوعة (@_fcInfo.BlockingInvoiceNumber) — التصحيح ممنوع حتى تُعالج الفاتورة.</div> }
+                @if (_fcInfo.DraftInvoiceNumber is not null)
+                { <div class="fc-alert fc-alert-warn">تنبيه: الرحلة في فاتورة نقل مورد مسودة (@_fcInfo.DraftInvoiceNumber)، وسطرها لن يتغير تلقائيًا — عدّله أو احذف المسودة وأعد توليدها.</div> }
+                <label class="field-label">مبلغ النولون الجديد (ج.م)</label>
+                <input type="number" min="0" step="0.01" class="field-input" @bind="_fcNewFreight" @bind:event="oninput" />
+                <label class="field-label">مبلغ المبيت الجديد (ج.م)</label>
+                <input type="number" min="0" step="0.01" class="field-input" @bind="_fcNewOvernight" @bind:event="oninput" />
+                <label class="field-label">مبلغ التحويلة الجديد (ج.م)</label>
+                <input type="number" min="0" step="0.01" class="field-input" @bind="_fcNewTransfer" @bind:event="oninput" />
+                <div class="fc-rows">
+                    <div><span>إجمالي حساب السيارة الجديد</span><strong>@FcNewTotal.ToString("N2") ج.م</strong></div>
+                </div>
+                <label class="field-label">سبب التصحيح (إلزامي)</label>
+                <textarea class="field-input field-textarea" rows="2" maxlength="500" @bind="_fcReason"></textarea>
+                @if (FcDelta != 0)
+                {
+                    <div class="fc-alert fc-alert-info">الأثر: كشف السيارة وكشف مورد النقل وتكلفة العملية @(FcDelta > 0 ? "تزيد" : "تنقص") بمقدار @Math.Abs(FcDelta).ToString("N2") ج.م.</div>
+                }
+                @if (!string.IsNullOrEmpty(_fcError))
+                { <div class="fc-alert fc-alert-error">@_fcError</div> }
+            }
+            <div class="fc-actions">
+                <button type="button" class="rf-btn" @onclick="CloseFreightCorrection">إلغاء</button>
+                <button type="button" class="rf-btn rf-btn-primary" disabled="@(_fcBusy || _fcInfo is null || _fcInfo.BlockingInvoiceNumber is not null)"
+                        @onclick="ConfirmFreightCorrectionAsync">@(_fcBusy ? "جارٍ الحفظ..." : "تأكيد التصحيح")</button>
+            </div>
+        </div>
+    </div>
+}
+
 <TripTimeDialog Visible="@(_tripTimeFor is not null)"
                 Title="@(_tripTimeStart ? "بدء الرحلة" : "إنهاء الرحلة")"
                 Subtitle="@(_tripTimeFor is null ? null : $"رحلة {_tripTimeFor.TripNumber}")"
@@ -1059,6 +1114,77 @@
     private bool CanEditTrips => _user?.Can("TRIP.EDIT") ?? false;
     private bool CanTripCancel => _user?.Can("TRIP.CANCEL") ?? false;
     private bool CanTripCreate => _user?.Can("TRIP.CREATE") ?? false;
+
+    /* تصحيح نولون رحلة مكتملة — أدمن فقط، الخادم يفرض كل القواعد */
+    private class FreightCorrectionInfo
+    {
+        public string TripNumber { get; set; } = "";
+        public decimal FreightAmount { get; set; }
+        public decimal FreightBaseAmount { get; set; }
+        public decimal OvernightAmount { get; set; }
+        public decimal TransferAmount { get; set; }
+        public decimal SettledAdvance { get; set; }
+        public string? DraftInvoiceNumber { get; set; }
+        public string? BlockingInvoiceNumber { get; set; }
+    }
+    private LineRow? _fcLine;
+    private FreightCorrectionInfo? _fcInfo;
+    private decimal? _fcNewFreight;
+    private decimal? _fcNewOvernight;
+    private decimal? _fcNewTransfer;
+    private string _fcReason = "";
+    private string? _fcError;
+    private bool _fcBusy;
+    private decimal FcNewTotal => (_fcNewFreight ?? 0) + (_fcNewOvernight ?? 0) + (_fcNewTransfer ?? 0);
+    private decimal FcDelta => FcNewTotal - (_fcInfo?.FreightAmount ?? 0);
+
+    private async Task OpenFreightCorrectionAsync(LineRow ln)
+    {
+        _fcLine = ln; _fcInfo = null; _fcError = null; _fcReason = "";
+        _fcNewFreight = ln.Trip.Freight; _fcNewOvernight = ln.Trip.Overnight; _fcNewTransfer = ln.Trip.Transfer;
+        try
+        {
+            var res = await Http.GetAsync($"api/trips/{ln.Trip.TripId}/freight-correction-info");
+            if (res.IsSuccessStatusCode)
+            {
+                _fcInfo = await res.Content.ReadFromJsonAsync<FreightCorrectionInfo>();
+                if (_fcInfo is not null)
+                { _fcNewFreight = _fcInfo.FreightBaseAmount; _fcNewOvernight = _fcInfo.OvernightAmount; _fcNewTransfer = _fcInfo.TransferAmount; }
+            }
+            else _fcError = await MsgOf(res);
+        }
+        catch (Exception ex) { _fcError = ex.Message; }
+    }
+
+    private void CloseFreightCorrection() { _fcLine = null; _fcInfo = null; }
+
+    private async Task ConfirmFreightCorrectionAsync()
+    {
+        if (_fcLine?.Trip.TripId is not long tripId || _fcInfo is null) return;
+        if (_fcNewFreight is null || _fcNewFreight < 0) { _fcError = "مبلغ النولون يجب ألا يقل عن صفر"; return; }
+        if (_fcNewOvernight is null || _fcNewOvernight < 0) { _fcError = "مبلغ المبيت يجب ألا يقل عن صفر"; return; }
+        if (_fcNewTransfer is null || _fcNewTransfer < 0) { _fcError = "مبلغ التحويلة يجب ألا يقل عن صفر"; return; }
+        if (_fcNewFreight.Value + _fcNewOvernight.Value + _fcNewTransfer.Value <= 0)
+        { _fcError = "إجمالي حساب السيارة الجديد يجب أن يكون أكبر من صفر"; return; }
+        if (_fcNewFreight.Value == _fcInfo.FreightBaseAmount && _fcNewOvernight.Value == _fcInfo.OvernightAmount
+            && _fcNewTransfer.Value == _fcInfo.TransferAmount)
+        { _fcError = "لا تغيير في أي مبلغ — عدّل النولون أو المبيت أو التحويلة"; return; }
+        if (string.IsNullOrWhiteSpace(_fcReason)) { _fcError = "سبب التصحيح إلزامي"; return; }
+        _fcBusy = true; _fcError = null;
+        try
+        {
+            var res = await Http.PostAsJsonAsync($"api/trips/{tripId}/freight-correction",
+                new { newFreightBaseAmount = _fcNewFreight, newOvernightAmount = _fcNewOvernight, newTransferAmount = _fcNewTransfer, reason = _fcReason.Trim() });
+            var msg = await MsgOf(res);
+            if (!res.IsSuccessStatusCode) { _fcError = msg; return; }
+            Snackbar.Add(msg, Severity.Success);
+            CloseFreightCorrection();
+            if (OperationId is not null)
+            { _existingTrips = await SafeGetList<ExistingTrip>($"api/operations/{OperationId}/trips"); MapTripsToLines(); }
+        }
+        catch (Exception ex) { _fcError = ex.Message; }
+        finally { _fcBusy = false; }
+    }
 
     public class Opt { public int Id { get; set; } public string Label { get; set; } = ""; }
 
@@ -2584,7 +2710,11 @@
         if (OperationId is null || !CanEditTrips) return errors;
         foreach (var t in _existingTrips.Where(x => x._editing))
         {
-            if (t.Status is "Completed" or "Cancelled" or "Closed") { t._editing = false; continue; }
+            if (t.Status is "Completed" or "Cancelled" or "Closed")
+            {
+                errors.Add($"رحلة {t.TripNumber}: مكتملة أو ملغية أو مغلقة — لم تُحفظ تعديلاتها، وتصحيح النولون من زر «تعديل النولون» للأدمن");
+                continue;
+            }
             var payload = new
             {
                 driverId       = t.DriverId,
@@ -2631,8 +2761,13 @@
             if (r.TripId is long tid)
             {
                 if (!CanEditTrips) continue;
-                /* رحلة مقفولة — الحفظ ما يرجّعهاش للحياة */
-                if (r.Status is "Completed" or "Cancelled" or "Closed") continue;
+                /* رحلة مقفولة — الحفظ ما يرجّعهاش للحياة، ولا يمر صامتًا إن تغيّرت */
+                if (r.Status is "Completed" or "Cancelled" or "Closed")
+                {
+                    if (r.LoadedKey is not null && TripKeyOf(r) != r.LoadedKey)
+                        errors.Add($"رحلة {r.TripNumber}: مكتملة أو ملغية أو مغلقة — لم تُحفظ تعديلاتها، وتصحيح النولون من زر «تعديل النولون» للأدمن");
+                    continue;
+                }
                 /* #102 — رحلة ما اتغيرتش من ساعة التحميل: ما نكتبهاش خالص.
                    إعادة كتابتها بلا داعٍ كانت بتمسح أي حقل مش محمّل وبتفشل
                    الحفظ كله لو حصل تعارض موارد على رحلة ما اتلمستش */
@@ -3599,6 +3734,23 @@
     /* ================================================================
        #84 — عائلة أزرار موحّدة + شريط إجراءات الرحلة
     ================================================================ */
+    .fc-overlay { position: fixed; inset: 0; background: rgba(16,32,54,.45); z-index: 1400;
+        display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .fc-dialog { background: #fff; border-radius: 14px; max-width: 520px; width: 100%;
+        padding: 20px; display: flex; flex-direction: column; gap: 10px;
+        box-shadow: 0 18px 50px rgba(16,32,54,.25); }
+    .fc-title { font-size: 17px; font-weight: 800; color: var(--fc-text); }
+    .fc-sub { font-size: 12.5px; color: var(--fc-muted); }
+    .fc-rows { display: flex; flex-direction: column; gap: 6px; background: var(--fc-bg);
+        border: 1px solid var(--fc-border); border-radius: 10px; padding: 10px 12px; }
+    .fc-rows > div { display: flex; justify-content: space-between; font-size: 13px; color: var(--fc-text); }
+    .fc-alert { font-size: 12.5px; border-radius: 10px; padding: 9px 12px; line-height: 1.7; }
+    .fc-alert-info { background: var(--fc-blue-lt); color: var(--fc-text); }
+    .fc-alert-warn { background: var(--fc-amber-lt); color: #7a5200; }
+    .fc-alert-error { background: var(--fc-red-lt); color: var(--fc-red); }
+    .fc-note { font-size: 13px; color: var(--fc-muted); }
+    .fc-actions { display: flex; gap: 8px; justify-content: flex-start; margin-top: 4px; }
+
     .rf-btn {
         display: inline-flex;
         align-items: center;

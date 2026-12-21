@@ -42,7 +42,8 @@ public class CustodiesController : ControllerBase
 
     /* ═══ عهدة تشغيل عامة ═══
        عهدة موظف (رئيسية) من غير رحلة: الموظف بيصرف منها على عمليات ورحلات
-       مختلفة، وفلوسها بتخرج من **خزينة التشغيل اللي باسمه** وردّها بيرجع لها. */
+       مختلفة، وفلوسها بتخرج من **خزينة التشغيل اللي باسمه**، وردّها اليدوي بيرجع لها،
+       أما رد الباقي التلقائي عند الاعتماد/الإغلاق فيرجع إلى **الخزينة الرئيسية** (قرار المالك 2026-12-21). */
     private static bool IsGeneralOps(DriverCustody c) =>
         c.IsPrimary && c.OwnerType == "Employee" && c.TripId is null;
 
@@ -58,12 +59,14 @@ public class CustodiesController : ControllerBase
     private sealed class GeneralCustodyBoxException : Exception;
 
     /// <summary>
-    /// رد الباقي تلقائيًا لخزينة الموظف (قرار المالك): حركة «رد باقي» + إيصال
-    /// خزينة بنفس مرجع الرد اليدوي. يُستدعى داخل معاملة الاعتماد/الإغلاق —
+    /// رد الباقي تلقائيًا إلى الخزينة الرئيسية (قرار المالك 2026-12-21): حركة
+    /// «رد باقي» + إيصال خزينة بنفس مرجع الرد اليدوي، لكن الوجهة الرئيسية لا
+    /// خزينة الموظف. الرد اليدوي وحده يبقى إلى خزينة الموظف. يُستدعى داخل
+    /// معاملة الاعتماد/الإغلاق —
     /// وفشل الإيصال يرمي استثناءً يلغي المعاملة كلها فلا يضيع الباقي.
     /// </summary>
     private async Task<decimal> AutoRefundRemainderAsync(
-        DriverCustody c, CashBox empBox, string source, CancellationToken ct)
+        DriverCustody c, CashBox mainBox, string source, CancellationToken ct)
     {
         var remaining = c.AmountIssued + c.AdditionalDue - c.AmountSpent - c.AmountReturned;
         if (remaining <= 0) return 0;
@@ -74,7 +77,7 @@ public class CustodiesController : ControllerBase
             TransactionType = "Refund",
             Amount          = remaining,
             TransactionDate = DateTime.Today,
-            Notes           = source == "Approve" ? "رد باقي تلقائي عند الاعتماد" : "رد باقي تلقائي عند الإغلاق",
+            Notes           = source == "Approve" ? "رد باقي تلقائي إلى الخزينة الرئيسية عند الاعتماد" : "رد باقي تلقائي إلى الخزينة الرئيسية عند الإغلاق",
             CreatedBy       = CurrentUserId()
         };
         _db.CustodyTransactions.Add(tx);
@@ -85,9 +88,9 @@ public class CustodiesController : ControllerBase
             Amount          : remaining,
             PaymentMethodId : await CashMethodIdAsync(ct) ?? 0,
             CustodyId       : c.CustodyId,
-            Description     : $"رد باقي عهدة {c.CustodyNumber} (تلقائي)",
+            Description     : $"رد باقي عهدة {c.CustodyNumber} إلى الخزينة الرئيسية (تلقائي)",
             Date            : DateOnly.FromDateTime(DateTime.Today),
-            CashBoxId       : empBox.CashBoxId), ct);
+            CashBoxId       : mainBox.CashBoxId), ct);
         if (!ok) throw new GeneralCustodyBoxException();
         return remaining;
     }
@@ -824,7 +827,7 @@ public class CustodiesController : ControllerBase
             deficitNote > 0
                 ? $"قُدّمت تسوية العهدة {c.CustodyNumber} وبها عجز مستحق للموظف قدره {deficitNote:N2} ج.م سيُصرف له عند الاعتماد."
                 : remainingNote > 0
-                    ? $"قُدّمت تسوية العهدة {c.CustodyNumber} وبها باقٍ قدره {remainingNote:N2} ج.م سيُرد تلقائيًا إلى خزينة الموظف عند الاعتماد."
+                    ? $"قُدّمت تسوية العهدة {c.CustodyNumber} وبها باقٍ قدره {remainingNote:N2} ج.م سيُرد تلقائيًا إلى الخزينة الرئيسية عند الاعتماد."
                     : $"قُدّمت تسوية العهدة {c.CustodyNumber} وهي بانتظار اعتمادك.",
             c, deficitNote > 0 ? "High" : "Normal", ct);
 
@@ -935,20 +938,20 @@ public class CustodiesController : ControllerBase
         }
 
         /* 🔴 رد الباقي تلقائيًا عند الاعتماد (قرار المالك): ما تبقّى مع الموظف
-           يرجع لخزينته داخل نفس معاملة الاعتماد، فيخرج الاعتماد والباقي صفر —
+           يرجع إلى الخزينة الرئيسية داخل نفس معاملة الاعتماد، فيخرج الاعتماد والباقي صفر —
            ولا يعود الإغلاق محبوسًا بباقٍ لا يمكن ردّه بعد الاعتماد. */
         var remaining = c.AmountIssued + c.AdditionalDue - c.AmountSpent - c.AmountReturned;
         if (remaining > 0 && IsGeneralOps(c))
         {
-            var empBox = await EmployeeBoxAsync(c.OwnerId, ct);
-            if (empBox is null)
-                return BadRequest(new { message = "خزينة الموظف صاحب العهدة مش مفتوحة — رد الباقي التلقائي بيتم عليها. افتحها الأول" });
+            var mainBox = await MainBoxAsync(ct);
+            if (mainBox is null)
+                return BadRequest(new { message = "الخزينة الرئيسية غير موجودة أو مقفولة — رد الباقي التلقائي يتم إليها. افتحها أولًا" });
 
             decimal refunded = 0;
             await _db.Database.BeginTransactionAsync(ct);
             try
             {
-                refunded = await AutoRefundRemainderAsync(c, empBox, "Approve", ct);
+                refunded = await AutoRefundRemainderAsync(c, mainBox, "Approve", ct);
                 c.Status     = "Approved";
                 c.ApprovedBy = CurrentUserId();
                 c.UpdatedAt  = DateTime.UtcNow;
@@ -959,7 +962,7 @@ public class CustodiesController : ControllerBase
             catch (GeneralCustodyBoxException)
             {
                 try { await _db.Database.RollbackTransactionAsync(ct); } catch { /* تجاهل */ }
-                return BadRequest(new { message = "تعذّر رد الباقي لخزينة الموظف — الاعتماد اتلغى بالكامل" });
+                return BadRequest(new { message = "تعذّر رد الباقي إلى الخزينة الرئيسية — أُلغي الاعتماد بالكامل" });
             }
             catch (Exception)
             {
@@ -969,10 +972,10 @@ public class CustodiesController : ControllerBase
 
             await NotifyUserAsync(c.SettledBy,
                 $"اعتمدت تسوية العهدة {c.CustodyNumber}",
-                $"اعتمدت تسوية عهدتك {c.CustodyNumber} ورُد باقي {refunded:N2} ج.م تلقائيًا إلى خزينتك.",
+                $"اعتمدت تسوية عهدتك {c.CustodyNumber} ورُد باقي {refunded:N2} ج.م تلقائيًا إلى الخزينة الرئيسية.",
                 c, "Normal", ct);
 
-            return Ok(new { message = $"اعتمدت التسوية — ورُد باقي {refunded:N2} ج.م تلقائيًا إلى خزينة الموظف" });
+            return Ok(new { message = $"اعتمدت التسوية — ورُد باقي {refunded:N2} ج.م تلقائيًا إلى الخزينة الرئيسية" });
         }
 
         c.Status     = "Approved";
@@ -1100,19 +1103,19 @@ public class CustodiesController : ControllerBase
 
         /* 🔴 شبكة أمان (قرار المالك): عهدة معتمدة وبها باقٍ — بدل رفض الإغلاق
            برسالة تطلب ردًّا مستحيلًا بعد الاعتماد (الحركات مقفولة)، يُرد الباقي
-           تلقائيًا لخزينة الموظف داخل معاملة الإغلاق نفسها ثم تُقفل العهدة. */
+           تلقائيًا إلى الخزينة الرئيسية داخل معاملة الإغلاق نفسها ثم تُقفل العهدة. */
         var remaining = c.AmountIssued + c.AdditionalDue - c.AmountSpent - c.AmountReturned;
         if (remaining > 0 && IsGeneralOps(c))
         {
-            var empBox = await EmployeeBoxAsync(c.OwnerId, ct);
-            if (empBox is null)
-                return BadRequest(new { message = "خزينة الموظف صاحب العهدة مش مفتوحة — رد الباقي التلقائي بيتم عليها. افتحها الأول" });
+            var mainBox = await MainBoxAsync(ct);
+            if (mainBox is null)
+                return BadRequest(new { message = "الخزينة الرئيسية غير موجودة أو مقفولة — رد الباقي التلقائي يتم إليها. افتحها أولًا" });
 
             decimal refunded = 0;
             await _db.Database.BeginTransactionAsync(ct);
             try
             {
-                refunded = await AutoRefundRemainderAsync(c, empBox, "Close", ct);
+                refunded = await AutoRefundRemainderAsync(c, mainBox, "Close", ct);
                 c.Status    = "Closed";
                 c.ClosedAt  = DateTime.UtcNow;
                 c.ClosedBy  = CurrentUserId();
@@ -1124,7 +1127,7 @@ public class CustodiesController : ControllerBase
             catch (GeneralCustodyBoxException)
             {
                 try { await _db.Database.RollbackTransactionAsync(ct); } catch { /* تجاهل */ }
-                return BadRequest(new { message = "تعذّر رد الباقي لخزينة الموظف — الإغلاق اتلغى بالكامل" });
+                return BadRequest(new { message = "تعذّر رد الباقي إلى الخزينة الرئيسية — أُلغي الإغلاق بالكامل" });
             }
             catch (Exception)
             {
@@ -1132,7 +1135,7 @@ public class CustodiesController : ControllerBase
                 throw;
             }
 
-            return Ok(new { message = $"اتقفلت العهدة — ورُد باقي {refunded:N2} ج.م تلقائيًا إلى خزينة الموظف" });
+            return Ok(new { message = $"اتقفلت العهدة — ورُد باقي {refunded:N2} ج.م تلقائيًا إلى الخزينة الرئيسية" });
         }
         if (remaining > 0)
         {
