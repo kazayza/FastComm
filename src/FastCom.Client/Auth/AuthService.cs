@@ -15,14 +15,14 @@ public class AuthUser
 
     /// <summary>الاسم اللي بيتعرض في الـ Header.</summary>
     public string DisplayName =>
-        string.IsNullOrWhiteSpace(FullName) ? UserName : FullName;
+        string.IsNullOrWhiteSpace(FullName) ? (UserName ?? "") : FullName;
 
     /// <summary>عنده الصلاحية دي؟</summary>
     public bool Can(string permission) =>
-        IsAdmin || Permissions.Contains(permission, StringComparer.OrdinalIgnoreCase);
+        IsAdmin || (Permissions is not null && Permissions.Contains(permission, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>مدير النظام؟</summary>
-    public bool IsAdmin => Roles.Contains("ADMIN", StringComparer.OrdinalIgnoreCase);
+    public bool IsAdmin => Roles is not null && Roles.Contains("ADMIN", StringComparer.OrdinalIgnoreCase);
 
     /// <summary>حرفا الصورة الرمزية — تعريف واحد لكل المواضع.</summary>
     public string Initials

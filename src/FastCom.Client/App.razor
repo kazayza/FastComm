@@ -1,6 +1,8 @@
 @using FastCom.Client.Shared.Layout
 @using Microsoft.AspNetCore.Components.Authorization
 @inject FastCom.Client.Auth.AuthService Auth
+@inject NavigationManager Nav
+@implements IDisposable
 
 @*
     🔴 D8: Blazor WASM.
@@ -13,6 +15,8 @@
 <MudSnackbarProvider />
 <MudRTLProvider RightToLeft="true">
 
+    <ErrorBoundary @ref="_boundary">
+      <ChildContent>
     <CascadingAuthenticationState>
         <Router AppAssembly="@typeof(App).Assembly">
             <Found Context="routeData">
@@ -49,16 +53,36 @@
             </NotFound>
         </Router>
     </CascadingAuthenticationState>
+      </ChildContent>
+      <ErrorContent>
+        <div class="fc-authorizing">
+            <MudText Typo="Typo.body1">حدث خطأ أثناء تحميل الصفحة.</MudText>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4"
+                       OnClick="@(() => _boundary?.Recover())">إعادة المحاولة</MudButton>
+        </div>
+      </ErrorContent>
+    </ErrorBoundary>
 
 </MudRTLProvider>
 
 @code {
     /* تدفئة ذاكرة بيانات المستخدم بعد بدء الرسم — تمنع وميض رسالة
        الصلاحية دون تعليق بدء التطبيق، وفشلها لا يمنع شاشة الدخول */
+    private ErrorBoundary? _boundary;
+
     protected override void OnInitialized()
     {
+        /* خطأ عابر أثناء التحويل لصفحة الدخول لا يبقى عالقًا:
+           أي تنقّل جديد يستعيد العرض تلقائيًا */
+        Nav.LocationChanged += OnLocationChanged;
         _ = WarmUserCacheAsync();
     }
+
+    private void OnLocationChanged(object? sender,
+        Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+        => _boundary?.Recover();
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
 
     private async Task WarmUserCacheAsync()
     {

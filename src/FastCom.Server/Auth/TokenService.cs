@@ -226,4 +226,57 @@ ORDER BY r.Id";
             }
         }
     }
+
+    /// <summary>
+    /// هل المستخدم في دور مدير النظام (ADMIN) النشط؟
+    /// <para>
+    /// 🔴 مدير النظام له كل الصلاحيات — نفس قاعدة
+    /// <c>PermissionAuthorizationHandler</c> وواجهة العميل. بدون الفحص ده
+    /// أي صلاحية غير ممنوحة صراحة لدور ADMIN في قاعدة البيانات
+    /// (أو فشل جلب المنح) كانت تقفل شاشات الفحص اليدوي — كالتقارير —
+    /// في وجه مدير النظام نفسه، بينما باقي الشاشات تعمل بالتجاوز.
+    /// </para>
+    /// </summary>
+    public async Task<bool> IsAdminAsync(int userId, CancellationToken ct = default)
+    {
+        const string sql = @"
+SELECT COUNT(*)
+FROM AspNetUserRoles ur
+     INNER JOIN AspNetRoles r ON r.Id = ur.RoleId
+WHERE ur.UserId = @uid AND r.RoleCode = 'ADMIN' AND r.IsActive = 1";
+
+        DbConnection? conn = null;
+        bool weOpened = false;
+
+        try
+        {
+            conn = _db.Database.GetDbConnection();
+            if (conn.State != ConnectionState.Open)
+            {
+                await conn.OpenAsync(ct);
+                weOpened = true;
+            }
+
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.CommandTimeout = 15;
+            cmd.Parameters.Add(new SqlParameter("@uid", SqlDbType.Int) { Value = userId });
+
+            var v = await cmd.ExecuteScalarAsync(ct);
+            return v is not null && v is not DBNull && Convert.ToInt32(v) > 0;
+        }
+        catch (Exception ex)
+        {
+            // ⚠️ فشل مغلق: نرجع للفحص العادي بالمنح، ولا نفتح أبدًا بالخطأ
+            _logger.LogError(ex, "فشل فحص دور مدير النظام للمستخدم {UserId}", userId);
+            return false;
+        }
+        finally
+        {
+            if (weOpened && conn is not null)
+            {
+                try { await conn.CloseAsync(); } catch { /* تجاهل */ }
+            }
+        }
+    }
 }

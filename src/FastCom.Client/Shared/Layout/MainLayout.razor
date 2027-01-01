@@ -43,11 +43,11 @@
             </div>
 
             @* حالة الاتصال بقاعدة البيانات *@
-            <MudTooltip Text='@(_dbOk ? "متصل بقاعدة البيانات" : "غير متصل — راجع الإعدادات")'>
-                <div class="header-db-status @(_dbOk ? "db-ok" : "db-fail")">
-                    <MudIcon Icon="@(_dbOk ? Icons.Material.Filled.CloudDone : Icons.Material.Filled.CloudOff)"
+            <MudTooltip Text='@(_dbOk is null ? "جارٍ التحقق من الاتصال" : _dbOk.Value ? "متصل بقاعدة البيانات" : "غير متصل — راجع الإعدادات")'>
+                <div class="header-db-status @(_dbOk is null ? "db-checking" : _dbOk.Value ? "db-ok" : "db-fail")">
+                    <MudIcon Icon="@(_dbOk is null ? Icons.Material.Filled.CloudSync : _dbOk.Value ? Icons.Material.Filled.CloudDone : Icons.Material.Filled.CloudOff)"
                              Size="Size.Small" />
-                    <span class="db-status-label">@(_dbOk ? "متصل" : "غير متصل")</span>
+                    <span class="db-status-label">@(_dbOk is null ? "جارٍ التحقق" : _dbOk.Value ? "متصل" : "غير متصل")</span>
                 </div>
             </MudTooltip>
 
@@ -251,6 +251,11 @@
         transition: all 0.15s ease;
         cursor: default;
     }
+    .db-checking {
+        background: rgba(120, 130, 145, 0.12);
+        color: #788291;
+        border: 1px solid rgba(120, 130, 145, 0.28);
+    }
     .db-ok {
         background: rgba(22, 163, 91, 0.12);
         color: #16a35b;
@@ -432,23 +437,67 @@
 @code {
     private bool _pwdOpen;
     private bool _drawerOpen = true;
-    private bool _dbOk;
+    /* null = لم تصل نتيجة الفحص بعد — لا تظهر الشارة حمراء قبل أول نتيجة */
+    private bool? _dbOk;
     private CompanyInfo _company = new();
     private AuthUser? _user;
+    private readonly CancellationTokenSource _healthCts = new();
 
     protected override async Task OnInitializedAsync()
     {
         _company = await Company.GetAsync();
-        var health = await Health.GetAsync();
-        _dbOk = health?.Database == "connected";
         _user = await Auth.GetUserAsync();
         Auth.OnStateChanged += OnAuthChanged;
+
+        /* فحص الاتصال يعاد دوريًا في الخلفية: فشل عابر عند الفتح
+           (إقلاع بطيء أو ازدحام تحميل) لا يترك الشارة حمراء للأبد
+           بينما البيانات تعمل، وانقطاع لاحق يظهر أيضًا. */
+        _ = MonitorHealthAsync(_healthCts.Token);
+    }
+
+    private async Task MonitorHealthAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var health = await Health.GetAsync();
+                var ok = health?.Database == "connected";
+                if (_dbOk != ok)
+                {
+                    _dbOk = ok;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+            catch
+            {
+                /* فشل الفحص نفسه لا يكسر الواجهة — المحاولة التالية قريبة */
+            }
+
+            try
+            {
+                /* إعادة سريعة ما دام غير متصل، وفحص دوري هادئ عند الاتصال */
+                await Task.Delay(_dbOk == true
+                    ? TimeSpan.FromSeconds(60)
+                    : TimeSpan.FromSeconds(10), ct);
+            }
+            catch (TaskCanceledException)
+            {
+                return;
+            }
+        }
     }
 
     private async void OnAuthChanged()
     {
-        _user = await Auth.GetUserAsync();
-        await InvokeAsync(StateHasChanged);
+        /* async void: أي استثناء هنا (مثل التخلص من المكوّن أثناء
+           التحويل لصفحة الدخول) يظهر شريط خطأ عامًا — يُبتلع بأمان */
+        try
+        {
+            _user = await Auth.GetUserAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch { }
     }
 
     private async Task LogoutAsync()
@@ -457,5 +506,10 @@
         Nav.NavigateTo("/login", forceLoad: true);
     }
 
-    public void Dispose() => Auth.OnStateChanged -= OnAuthChanged;
+    public void Dispose()
+    {
+        Auth.OnStateChanged -= OnAuthChanged;
+        _healthCts.Cancel();
+        _healthCts.Dispose();
+    }
 }

@@ -10,9 +10,13 @@ using ApexCharts;
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
 
 /* الثقافة العربية افتراضيًا: التواريخ والأشهر بالعربية في كل الشاشات */
-var arEg = new System.Globalization.CultureInfo("ar-EG");
-System.Globalization.CultureInfo.DefaultThreadCurrentCulture = arEg;
-System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = arEg;
+try
+{
+    var arEg = new System.Globalization.CultureInfo("ar-EG");
+    System.Globalization.CultureInfo.DefaultThreadCurrentCulture = arEg;
+    System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = arEg;
+}
+catch { /* الثقافة تحسين عرض فقط — فشلها لا يمنع إقلاع التطبيق أبدًا */ }
 
 builder.RootComponents.Add<App>("#app");
 builder.RootComponents.Add<HeadOutlet>("head::after");

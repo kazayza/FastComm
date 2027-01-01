@@ -23,7 +23,7 @@ public class CompanyInfo
         {
             var name = string.IsNullOrWhiteSpace(TradeNameAr) ? LegalNameAr : TradeNameAr;
             /* اسم مخزن بالإنجليزية فقط لا يُعرض كما هو في الواجهة العربية */
-            return name.Any(c => c is >= '\u0600' and <= '\u06FF') ? name : "فاست كوم";
+            return !string.IsNullOrWhiteSpace(name) && name.Any(c => c is >= '\u0600' and <= '\u06FF') ? name : "فاست كوم";
         }
     }
 

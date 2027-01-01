@@ -58,15 +58,38 @@ public class PermissionService : IPermissionService
 
     public async Task<bool> HasAsync(int userId, string code, CancellationToken ct = default)
     {
+        // 🔴 مدير النظام له كل الصلاحيات — نفس تجاوز
+        // PermissionAuthorizationHandler في سياسات PERM: وواجهة العميل.
+        // بدونه كانت شاشات الفحص اليدوي (التقارير وغيرها) تُقفل في وجهه
+        // إذا لم تكن الصلاحية ممنوحة صراحة لدور ADMIN في قاعدة البيانات.
+        if (await IsAdminAsync(userId, ct))
+            return true;
+
         var perms = await GetPermissionsAsync(userId, ct);
         return perms.Contains(code, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private async Task<bool> IsAdminAsync(int userId, CancellationToken ct)
+    {
+        var cached = await _cache.GetOrCreateAsync(
+            AdminKey(userId),
+            entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = Ttl;
+                return _tokens.IsAdminAsync(userId, ct);
+            });
+
+        return cached;
     }
 
     public void Invalidate(int userId)
     {
         _cache.Remove(Key(userId));
+        _cache.Remove(AdminKey(userId));
         _logger.LogInformation("🔄 اتنضّف كاش صلاحيات المستخدم {UserId}", userId);
     }
 
     private static string Key(int userId) => $"fc:perms:{userId}";
+
+    private static string AdminKey(int userId) => $"fc:isadmin:{userId}";
 }

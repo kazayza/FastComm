@@ -46,10 +46,14 @@ public class TokenStore
     /// <summary>بيمسح كل حاجة (تسجيل خروج).</summary>
     public async Task ClearAsync()
     {
-        await _js.InvokeVoidAsync("fastcomStore.remove", KToken);
-        await _js.InvokeVoidAsync("fastcomStore.remove", KUser);
-        await _js.InvokeVoidAsync("fastcomStore.remove", KExpire);
         _cachedUser = null; _cacheLoaded = true;
+        try
+        {
+            await _js.InvokeVoidAsync("fastcomStore.remove", KToken);
+            await _js.InvokeVoidAsync("fastcomStore.remove", KUser);
+            await _js.InvokeVoidAsync("fastcomStore.remove", KExpire);
+        }
+        catch { /* المسح من الذاكرة تم — فشل التخزين لا يكسر الواجهة */ }
     }
 
     /// <summary>التوكن المخزّن — أو <c>null</c>.</summary>
