@@ -40,7 +40,13 @@ public class ExpensesController : ControllerBase
 
     private async Task<int?> ResolveBranchIdAsync(CancellationToken ct)
     {
-        if (int.TryParse(User.FindFirstValue("branchId"), out var b) && b > 0) return b;
+        if (int.TryParse(User.FindFirstValue("branchId"), out var b) && b > 0)
+        {
+            /* فرع المستخدم نفسه يجب أن يوجد — فرع محذوف كان يفشل عند الحفظ
+               بمخالفة مفتاح خارجي ورسالة عامة. */
+            var exists = await _db.Branches.AsNoTracking().AnyAsync(x => x.BranchId == b, ct);
+            return exists ? b : -1;
+        }
         return await _db.Branches.AsNoTracking()
             .OrderBy(x => x.BranchId).Select(x => (int?)x.BranchId).FirstOrDefaultAsync(ct);
     }
@@ -218,13 +224,24 @@ public class ExpensesController : ControllerBase
 
         var branchId = await ResolveBranchIdAsync(ct);
         if (branchId is null) return BadRequest(new { message = "لايوجد فرع معرّف في النظام" });
+        if (branchId < 0) return BadRequest(new { message = "فرع المستخدم غير موجود — راجع بيانات المستخدم وفرعه" });
 
         var type = await _db.ExpenseTypes.AsNoTracking()
             .FirstAsync(t => t.ExpenseTypeId == req.ExpenseTypeId, ct);
 
+        string expenseNumber;
+        try
+        {
+            expenseNumber = await _numbers.NextAsync("EXPENSE", ct);
+        }
+        catch (NumberingException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+
         var e = new Expense
         {
-            ExpenseNumber   = await _numbers.NextAsync("EXPENSE", ct),
+            ExpenseNumber   = expenseNumber,
             BranchId        = branchId.Value,
             /* النثرية بلا علاقة بعملية/رحلة/سائق/سيارة (نموذج المالك):
                تُحفظ من العهدة فقط، فلا تدخل تكلفة عملية ولا كشف سيارة. */
@@ -714,6 +731,19 @@ public class ExpensesController : ControllerBase
         var type = await _db.ExpenseTypes.AsNoTracking()
             .FirstOrDefaultAsync(t => t.ExpenseTypeId == r.ExpenseTypeId && !t.IsDeleted, ct);
         if (type is null) return "نوع المصروف غير موجود";
+
+        if (r.Description is not null && r.Description.Trim().Length > 500)
+            return "البيان أطول من 500 حرف — اختصره";
+        if (r.ReferenceNumber is not null && r.ReferenceNumber.Trim().Length > 100)
+            return "رقم الإيصال أطول من 100 حرف — اختصره";
+
+        if (r.ReceiptTypeId is not null &&
+            !await _db.ReceiptTypes.AnyAsync(x => x.ReceiptTypeId == r.ReceiptTypeId, ct))
+            return "نوع الإيصال غير موجود — حدّث الشاشة واختره من جديد";
+
+        if (r.PaymentMethodId is not null &&
+            !await _db.PaymentMethods.AnyAsync(x => x.PaymentMethodId == r.PaymentMethodId, ct))
+            return "طريقة الدفع غير موجودة — حدّث الشاشة واخترها من جديد";
 
         if (r.OperationId is not null && !PettyExpense.IsPetty(type))
         {

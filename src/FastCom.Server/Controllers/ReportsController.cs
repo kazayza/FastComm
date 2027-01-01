@@ -3,6 +3,7 @@ using System.Security.Claims;
 using ClosedXML.Excel;
 using FastCom.Infrastructure.Persistence;
 using FastCom.Server.Auth;
+using FastCom.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -192,7 +193,18 @@ public class ReportsController : ControllerBase
             .ToListAsync(ct);
 
         // ── المحصّل: من رأس الفاتورة (PaidAmount بيحافظ عليه الـ trigger) ──
+        /* PaidAmount = المسوّى (محصَّل + خصم تسوية)، فالمحصَّل نقدًا وحده
+           هو بطرح خصومات التسوية حتى لا تُحسب نقدًا لم يدخل. */
         var invIds = invItems.Select(x => x.InvoiceId).Distinct().ToList();
+        var discountByInv = invIds.Count == 0
+            ? new Dictionary<long, decimal>()
+            : (await _db.PaymentAllocations.AsNoTracking()
+                    .Where(a => invIds.Contains(a.InvoiceId) && a.SettlementDiscountAmount > 0 &&
+                                a.Payment.Status == "Posted" && !a.Payment.IsDeleted)
+                    .Select(a => new { a.InvoiceId, a.SettlementDiscountAmount })
+                    .ToListAsync(ct))
+                .GroupBy(x => x.InvoiceId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.SettlementDiscountAmount));
         // 🔴 CS0173: الـ ternary لازم يكون له نوع واحد — anonymous type مالوش اسم،
         //    فعرّفنا record صغير عشان الفرعين يلتقوا.
         var head = invIds.Count == 0
@@ -201,7 +213,8 @@ public class ReportsController : ControllerBase
                     .Where(i => invIds.Contains(i.InvoiceId))
                     .Select(i => new { i.InvoiceId, i.InvoiceNumber, i.PaidAmount })
                     .ToListAsync(ct))
-                .Select(i => new InvoiceHead(i.InvoiceId, i.InvoiceNumber, i.PaidAmount))
+                .Select(i => new InvoiceHead(i.InvoiceId, i.InvoiceNumber,
+                    i.PaidAmount - (discountByInv.TryGetValue(i.InvoiceId, out var sd) ? sd : 0)))
                 .ToList();
 
         var paidByInv = head.ToDictionary(x => x.InvoiceId, x => (No: x.InvoiceNumber, Paid: x.PaidAmount));
@@ -265,7 +278,7 @@ public class ReportsController : ControllerBase
                 o.PlannedDate is null ? null : DateOnly.FromDateTime(o.PlannedDate.Value).ToString("yyyy-MM-dd"),
                 o.ActualDeliveryAt is null ? null : DateOnly.FromDateTime(o.ActualDeliveryAt.Value).ToString("yyyy-MM-dd"),
                 revenue, direct, tripCs, cost, profit, Math.Round(margin, 2),
-                invoiced, collected, revenue - collected, invNo,
+                invoiced, collected, invoiced - collected, invNo,
                 billable, freight));
         }
 
@@ -308,6 +321,15 @@ public class ReportsController : ControllerBase
             .Select(p => new { p.CustomerId, p.PaymentDate, p.Amount })
             .ToListAsync(ct);
 
+        // ── خصومات التسوية في الفترة (بتاريخ سند التحصيل) ──
+        var discounts = await _db.PaymentAllocations.AsNoTracking()
+            .Where(a => a.SettlementDiscountAmount > 0 && a.Payment.Status == "Posted" &&
+                        !a.Payment.IsDeleted &&
+                        a.Payment.PaymentDate >= DateOnly.FromDateTime(f) &&
+                        a.Payment.PaymentDate <= DateOnly.FromDateTime(t))
+            .Select(a => new { a.Payment.CustomerId, a.SettlementDiscountAmount })
+            .ToListAsync(ct);
+
         // ── المصروفات ──
         var expAll = await _db.Expenses.AsNoTracking()
             .Where(e => !e.IsDeleted && e.Status != "Cancelled"
@@ -316,7 +338,8 @@ public class ReportsController : ControllerBase
             .ToListAsync(ct);
 
         var custIds = inv.Select(x => x.CustomerId)
-                         .Concat(pay.Select(x => x.CustomerId)).Distinct().ToList();
+                         .Concat(pay.Select(x => x.CustomerId))
+                         .Concat(discounts.Select(x => x.CustomerId)).Distinct().ToList();
         var custName = custIds.Count == 0
             ? new Dictionary<int, string>()
             : (await _db.Customers.AsNoTracking()
@@ -365,12 +388,14 @@ public class ReportsController : ControllerBase
             {
                 var billed = inv.Where(x => x.CustomerId == id).Sum(x => x.GrandTotal);
                 var paidC  = pay.Where(x => x.CustomerId == id).Sum(x => x.Amount);
-                return (Id: id, billed, paidC);
+                var discC  = discounts.Where(x => x.CustomerId == id)
+                                      .Sum(x => x.SettlementDiscountAmount);
+                return (Id: id, billed, paidC, discC);
             })
-            .Where(x => x.billed != 0 || x.paidC != 0)
+            .Where(x => x.billed != 0 || x.paidC != 0 || x.discC != 0)
             .Select(x => new CustomerRow(x.Id,
                 custName.TryGetValue(x.Id, out var n) ? n : "—",
-                x.billed, x.paidC, x.billed - x.paidC))
+                x.billed, x.paidC, x.billed - x.paidC - x.discC, x.discC))
             .OrderByDescending(x => x.Balance)
             .ToList();
 
@@ -387,7 +412,8 @@ public class ReportsController : ControllerBase
             expAll.Sum(x => x.Amount),
             receivable,
             pay.Sum(x => x.Amount) - expAll.Sum(x => x.Amount),
-            inv.Count, pay.Count);
+            inv.Count, pay.Count,
+            discounts.Sum(x => x.SettlementDiscountAmount));
 
         return (months, expenses, custs, receivable, sum);
     }
@@ -462,6 +488,17 @@ public class ReportsController : ControllerBase
             .ToList();
         var freightTotal = freightTrips.Sum(x => x.FreightAmount!.Value);
 
+        /* خصم التسوية مصروف مسموح به يخفض صافي الربح، ولا يختفي:
+           ضمن المصروفات التشغيلية، وتفصيله ظاهر في ملخص قائمة الدخل. */
+        var settlementDiscounts = await _db.PaymentAllocations.AsNoTracking()
+            .Where(a => a.SettlementDiscountAmount > 0 && a.Payment.Status == "Posted" &&
+                        !a.Payment.IsDeleted &&
+                        a.Payment.PaymentDate >= DateOnly.FromDateTime(f) &&
+                        a.Payment.PaymentDate <= DateOnly.FromDateTime(t))
+            .Select(a => new { a.Payment.PaymentDate, a.SettlementDiscountAmount })
+            .ToListAsync(ct);
+        var settlementDiscountTotal = settlementDiscounts.Sum(x => x.SettlementDiscountAmount);
+
         // ── أسماء أنواع المصروفات (للتفصيل) ──
         var typeId = await _db.ExpenseTypes.AsNoTracking()
             .Select(x => new { x.ExpenseTypeId, x.NameAr, x.IsOperationCost })
@@ -487,8 +524,8 @@ public class ReportsController : ControllerBase
         {
             costRows.Add(new PnlCostRow("نولون السائقين (نولون النقلات)",
                 freightTrips.Count, freightTotal));
-            costRows = costRows.OrderByDescending(x => x.Amount).ToList();
         }
+        costRows = costRows.OrderByDescending(x => x.Amount).ToList();
 
         // ── تجميع شهري في الذاكرة (مافيش GroupBy في SQL — §EF translation) ──
         string Mn(int y, int m) => new DateTime(y, m, 1).ToString("MMMM yyyy", new CultureInfo("ar-EG"));
@@ -505,6 +542,9 @@ public class ReportsController : ControllerBase
                                               DateOnly.FromDateTime(x.Date).Month,
                                               Rev: 0m, Tax: 0m,
                                               Cost: x.FreightAmount!.Value, Opex: 0m)))
+            .Concat(settlementDiscounts.Select(x => (x.PaymentDate.Year, x.PaymentDate.Month,
+                                              Rev: 0m, Tax: 0m,
+                                              Cost: 0m, Opex: x.SettlementDiscountAmount)))
             .GroupBy(x => (x.Year, x.Month))
             .Select(g => new PnlMonth(
                 $"{g.Key.Year}-{g.Key.Month:D2}", Mn(g.Key.Year, g.Key.Month),
@@ -516,7 +556,8 @@ public class ReportsController : ControllerBase
         var revenue = inv.Sum(x => x.SubTotal - x.DiscountTotal);
         var tax     = inv.Sum(x => x.TaxTotal);
         var cost    = exp.Where(x => x.IsOperationCost).Sum(x => x.Amount) + freightTotal;
-        var opex    = exp.Where(x => !x.IsOperationCost).Sum(x => x.Amount);
+        var opex    = exp.Where(x => !x.IsOperationCost).Sum(x => x.Amount)
+                      + settlementDiscountTotal;
 
         var gross = revenue - cost;
         var net   = gross - opex;
@@ -525,7 +566,7 @@ public class ReportsController : ControllerBase
             revenue, tax, cost, gross, opex, net,
             revenue != 0 ? Math.Round(gross / revenue * 100m, 2) : 0m,
             revenue != 0 ? Math.Round(net / revenue * 100m, 2) : 0m,
-            inv.Count, exp.Count);
+            inv.Count, exp.Count, settlementDiscountTotal);
 
         return (summary, months, costRows);
     }
@@ -959,11 +1000,14 @@ public class ReportsController : ControllerBase
     {
         var today = DateOnly.FromDateTime(DateTime.Today);
 
-        var inv = await _db.SupplierInvoices.AsNoTracking()
-            .Where(i => !i.IsDeleted && i.Status != "Draft" && i.Status != "Cancelled"
-                        && i.PaymentStatus != "Paid")
-            .Select(i => new { i.SupplierId, i.DueDate, i.GrandTotal, i.PaidAmount })
-            .ToListAsync(ct);
+        /* المفتوح يُحدَّد بالمتبقي الفعلي شاملًا الضريبة، لا بالحالة المخزنة */
+        var inv = (await _db.SupplierInvoices.AsNoTracking()
+            .Where(i => !i.IsDeleted && i.Status != "Draft" && i.Status != "Cancelled")
+            .Select(i => new { i.SupplierId, i.DueDate, i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount })
+            .ToListAsync(ct))
+            .Select(i => new { i.SupplierId, i.DueDate,
+                GrandTotal = InvoiceMath.Total(i.SubTotal, i.TaxTotal, i.GrandTotal), i.PaidAmount })
+            .ToList();
 
         var ids = inv.Select(x => x.SupplierId).Distinct().ToList();
         var names = ids.Count == 0
@@ -1058,11 +1102,16 @@ public class ReportsController : ControllerBase
     {
         var today = DateOnly.FromDateTime(DateTime.Today);
 
-        var inv = await _db.Invoices.AsNoTracking()
-            .Where(i => !i.IsDeleted && i.Status != "Draft" && i.Status != "Cancelled"
-                        && i.PaymentStatus != "Paid")
-            .Select(i => new { i.CustomerId, i.DueDate, i.GrandTotal, i.PaidAmount })
-            .ToListAsync(ct);
+        /* المفتوح يُحدَّد بالمتبقي الفعلي شاملًا الضريبة، لا بالحالة المخزنة —
+           وهو نفس أساس «غير محصّل» في شاشة الفواتير، مضافًا إليه الرصيد
+           الافتتاحي وحده (وهو سبب فرق الإجماليين الظاهر). */
+        var inv = (await _db.Invoices.AsNoTracking()
+            .Where(i => !i.IsDeleted && i.Status != "Draft" && i.Status != "Cancelled")
+            .Select(i => new { i.CustomerId, i.DueDate, i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount })
+            .ToListAsync(ct))
+            .Select(i => new { i.CustomerId, i.DueDate,
+                GrandTotal = InvoiceMath.Total(i.SubTotal, i.TaxTotal, i.GrandTotal), i.PaidAmount })
+            .ToList();
 
         var ids = inv.Select(x => x.CustomerId).Distinct().ToList();
         var names = ids.Count == 0
@@ -1942,8 +1991,8 @@ public class ReportsController : ControllerBase
                 expenses.Select(e => new object[] { e.TypeName, e.Count, e.Total, e.Approved }));
 
             Write(wb, "أرصدة العملاء", "أرصدة العملاء", fs, ts,
-                new[] { "العميل", "المفوتر", "المحصّل", "الرصيد" },
-                custs.Select(c => new object[] { c.CustomerName, c.Invoiced, c.Paid, c.Balance }));
+                new[] { "العميل", "المفوتر", "المحصّل", "خصم التسوية", "الرصيد" },
+                custs.Select(c => new object[] { c.CustomerName, c.Invoiced, c.Paid, c.SettlementDiscount, c.Balance }));
 
             name = $"financial_{fs}_{ts}.xlsx";
         }
@@ -2465,14 +2514,16 @@ public class ReportsController : ControllerBase
     public record PnlCostRow(string TypeName, int Count, decimal Amount);
 
     /// <summary>إجماليات الفترة.</summary>
+    /* OperatingExpenses تشمل خصومات التسوية، وSettlementDiscounts تفصيلها. */
     public record PnlSummary(
         decimal Revenue, decimal Tax, decimal OperationCost, decimal GrossProfit,
         decimal OperatingExpenses, decimal NetProfit,
         decimal GrossMargin, decimal NetMargin,
-        int InvoiceCount, int ExpenseCount);
+        int InvoiceCount, int ExpenseCount, decimal SettlementDiscounts = 0);
 
     public record FinSummary(decimal Invoiced, decimal Collected, decimal Expenses,
-        decimal Receivable, decimal NetCash, int InvoiceCount, int PaymentCount);
+        decimal Receivable, decimal NetCash, int InvoiceCount, int PaymentCount,
+        decimal SettlementDiscounts = 0);
 
     public record MonthRow(string Month, string MonthName, decimal Invoiced,
         decimal Collected, decimal Expenses, decimal Net);
@@ -2481,7 +2532,7 @@ public class ReportsController : ControllerBase
         decimal VehicleTotal = 0m);
 
     public record CustomerRow(int CustomerId, string CustomerName,
-        decimal Invoiced, decimal Paid, decimal Balance);
+        decimal Invoiced, decimal Paid, decimal Balance, decimal SettlementDiscount = 0);
 
     public record DriverRow(int DriverId, string DriverName, int Trips, int Completed,
         decimal TotalKm, decimal AvgHours, decimal CustodyIssued, int OpenCustodies);

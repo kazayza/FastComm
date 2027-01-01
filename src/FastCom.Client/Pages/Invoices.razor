@@ -255,8 +255,8 @@
                             {
                                 var isOverdue = i.DueDate.HasValue
                                     && i.DueDate.Value < DateOnly.FromDateTime(DateTime.Now)
-                                    && i.PaymentStatus != "Paid"
-                                    && i.Status is "Issued" or "Sent";
+                                    && i.Due > 0
+                                    && i.Status is "Issued" or "Sent" or "Approved";
 
                                 var paidPct = i.GrandTotal > 0
                                     ? (double)(i.PaidAmount / i.GrandTotal * 100)
@@ -339,7 +339,7 @@
                                             <div class="inv-grand-total">@Money(i.GrandTotal)</div>
                                             @if (i.TaxTotal != 0)
                                             {
-                                                <div class="inv-tax-sub">+ ضريبة @Money(i.TaxTotal)</div>
+                                                <div class="inv-tax-sub">منها ضريبة @Money(i.TaxTotal)</div>
                                             }
                                         </div>
                                     </td>
@@ -653,7 +653,7 @@
 
                     @if (!_cf.Items.Any())
                     {
-                        <div class="inv-items-empty">مافيش بنود</div>
+                        <div class="inv-items-empty">لا توجد بنود</div>
                     }
                     else
                     {
@@ -814,7 +814,7 @@
                             <circle cx="8" cy="8" r="6"/>
                             <path d="M8 5v3M8 11h.01" stroke-linecap="round"/>
                         </svg>
-                        الإرسال بالإيميل لسه مش موصّل — سجل التسليم بيتكتب فقط
+                        الإرسال بالإيميل بعد مش موصّل — سجل التسليم بيتكتب فقط
                     </div>
                 </div>
 
@@ -1122,7 +1122,7 @@
                             {
                                 <div class="inv-alloc-row">
                                     <span class="inv-alloc-num">@a.PaymentNumber</span>
-                                    <span class="inv-alloc-amount">@Money(a.AllocatedAmount) ج.م</span>
+                                    <span class="inv-alloc-amount">@Money(a.AllocatedAmount) ج.م@(a.SettlementDiscountAmount > 0 ? $" + خصم تسوية {Money(a.SettlementDiscountAmount)} ج.م ({a.SettlementDiscountReason})" : "")</span>
                                 </div>
                             }
                         </div>
@@ -2409,7 +2409,7 @@
     }
 
     public class OpOut   { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; }
-    public class Alloc   { public long PaymentId { get; set; } public string PaymentNumber { get; set; } = ""; public decimal AllocatedAmount { get; set; } public decimal InvoiceTotal { get; set; } public decimal InvoicePaid { get; set; } }
+    public class Alloc   { public long PaymentId { get; set; } public string PaymentNumber { get; set; } = ""; public decimal AllocatedAmount { get; set; } public decimal InvoiceTotal { get; set; } public decimal InvoicePaid { get; set; } public decimal SettlementDiscountAmount { get; set; } public string? SettlementDiscountReason { get; set; } }
 
     public class Envelope
     {
@@ -2443,7 +2443,7 @@
 
     private IEnumerable<Item> Overdue => Active.Where(i =>
         i.DueDate is not null && i.DueDate.Value < DateOnly.FromDateTime(DateTime.Now) &&
-        i.PaymentStatus != "Paid" && i.Status is "Issued" or "Sent");
+        i.Due > 0 && i.Status is "Issued" or "Sent" or "Approved");
 
     private decimal ThisMonth => _items
         .Where(i => i.Status != "Cancelled" && i.Status != "Draft" &&
@@ -2626,7 +2626,7 @@
 
     private async Task SaveCredit()
     {
-        if (!_cf.Items.Any()) { _ok = false; _msg = "مافيش بنود"; return; }
+        if (!_cf.Items.Any()) { _ok = false; _msg = "لا توجد بنود"; return; }
         _saving = true; _msg = null;
         try
         {

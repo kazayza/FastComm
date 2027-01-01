@@ -85,7 +85,7 @@ public class AuditService : IAuditService
                 UserId      = uid,
                 Action      = action,
                 EntityType  = entityType,
-                EntityId    = Trunc(entityId, 100),
+                EntityId    = CleanId(entityId),
                 OldValues   = oldValues,
                 NewValues   = newValues,
                 Description = Trunc(description, 1000),
@@ -108,6 +108,16 @@ public class AuditService : IAuditService
     {
         var raw = ctx?.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
         return int.TryParse(raw, out var id) && id > 0 ? id : null;
+    }
+
+    /* رقم كيان غير صالح (صفر/سالب/قيمة حدّية مثل -9223372036854775808)
+       لا يُسجَّل — يظهر في الشاشة رقمًا فائضًا بلا معنى */
+    private static string? CleanId(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        var t = s.Trim();
+        if (long.TryParse(t, out var n) && n <= 0) return null;
+        return Trunc(t, 100);
     }
 
     private static string? Trunc(string? s, int max) =>

@@ -402,13 +402,19 @@
                                                 <th scope="col">إجمالي القيمة</th>
                                                 <th scope="col">المتبقي المطلوب</th>
                                                 <th scope="col" style="width:140px">المخصّص الموزّع</th>
+                                                @if (CanSettlementDiscount)
+                                                {
+                                                    <th scope="col" style="width:130px">خصم التسوية</th>
+                                                    <th scope="col" style="width:200px">سبب خصم التسوية</th>
+                                                    <th scope="col">المتبقي بعد التسوية</th>
+                                                }
                                             </tr>
                                         </thead>
                                         <tbody>
                                             @if (!_open.Any())
                                             {
                                                 <tr>
-                                                    <td colspan="5">
+                                                    <td colspan="@(CanSettlementDiscount ? 8 : 5)">
                                                         <div class="pay-inv-empty">لا توجد فواتير مفتوحة أو غير مسددة مسجلة على حساب هذا العميل حالياً</div>
                                                     </td>
                                                 </tr>
@@ -433,6 +439,42 @@
                                                                    @onchange="e => SetAlloc(inv.InvoiceId, ParseDec(e.Value))" />
                                                         </div>
                                                     </td>
+                                                    @if (CanSettlementDiscount)
+                                                    {
+                                                        var discount = DiscountOf(inv.InvoiceId);
+                                                        <td>
+                                                            @if (inv.IsTaxInvoice)
+                                                            {
+                                                                <span class="pay-due-badge" title="الفاتورة الضريبية تُسوّى بإشعار دائن لا بخصم تسوية">ضريبية — إشعار دائن</span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <div class="pay-alloc-input-wrap">
+                                                                    <input type="number" min="0" step="0.01"
+                                                                           max="@inv.SettlementDiscountCapRemaining"
+                                                                           class="pay-minput @(discount > 0 ? "input-allocated" : "")"
+                                                                           value="@discount"
+                                                                           title="السقف المتبقي على هذه الفاتورة: @Money(inv.SettlementDiscountCapRemaining) ج.م"
+                                                                           @onchange="e => SetDiscount(inv.InvoiceId, ParseDec(e.Value))" />
+                                                                </div>
+                                                                <div class="alloc-remaining">السقف المتبقي: @Money(inv.SettlementDiscountCapRemaining)</div>
+                                                            }
+                                                        </td>
+                                                        <td>
+                                                            @if (!inv.IsTaxInvoice)
+                                                            {
+                                                                <input type="text" maxlength="500"
+                                                                       class="pay-minput"
+                                                                       style="width:100%;height:36px;border:1px solid #d8e2f0;border-radius:6px;padding:0 8px"
+                                                                       placeholder="@(discount > 0 ? "سبب الخصم (إلزامي)" : "السبب عند وجود خصم")"
+                                                                       value="@ReasonOf(inv.InvoiceId)"
+                                                                       @onchange="e => SetReason(inv.InvoiceId, e.Value?.ToString())" />
+                                                            }
+                                                        </td>
+                                                        <td>
+                                                            <span class="pay-due-badge">@Money(inv.Due - allocated - discount)</span>
+                                                        </td>
+                                                    }
                                                 </tr>
                                             }
                                         </tbody>
@@ -971,6 +1013,8 @@
         public decimal  GrandTotal    { get; set; }
         public decimal  PaidAmount    { get; set; }
         public decimal  Due           { get; set; }
+        public bool     IsTaxInvoice  { get; set; }
+        public decimal  SettlementDiscountCapRemaining { get; set; }
     }
 
     public class Form
@@ -1000,6 +1044,7 @@
 
     private AuthUser? _user;
     private bool CanCreate => _user?.Can("PAYMENT.CREATE") ?? false;
+    private bool CanSettlementDiscount => _user?.Can("PAYMENT.SETTLEMENT_DISCOUNT") ?? false;
 
     private List<Cust>    _customers         = new();
     private List<Cust>    _filteredCustomers = new();
@@ -1012,6 +1057,8 @@
 
     private Form                      _f     = new();
     private Dictionary<long, decimal> _alloc = new();
+    private Dictionary<long, decimal> _discount = new();
+    private Dictionary<long, string>  _discountReason = new();
 
     private string _customerSearch       = "";
     private bool   _showCustomerDropdown;
@@ -1034,6 +1081,24 @@
     {
         if (v <= 0) _alloc.Remove(invoiceId);
         else _alloc[invoiceId] = v;
+    }
+
+    private decimal DiscountOf(long invoiceId) =>
+        _discount.TryGetValue(invoiceId, out var v) ? v : 0m;
+
+    private void SetDiscount(long invoiceId, decimal v)
+    {
+        if (v <= 0) _discount.Remove(invoiceId);
+        else _discount[invoiceId] = v;
+    }
+
+    private string ReasonOf(long invoiceId) =>
+        _discountReason.TryGetValue(invoiceId, out var v) ? v : "";
+
+    private void SetReason(long invoiceId, string? v)
+    {
+        if (string.IsNullOrWhiteSpace(v)) _discountReason.Remove(invoiceId);
+        else _discountReason[invoiceId] = v.Trim();
     }
 
     private void AutoAllocate()
@@ -1133,6 +1198,7 @@
         _showCustomerDropdown = false;
         _focusedCustomerIndex = -1;
         _alloc = new Dictionary<long, decimal>();
+        _discount = new(); _discountReason = new();
         _ = LoadOpenInvoicesAsync();
         StateHasChanged();
     }
@@ -1161,6 +1227,7 @@
         _focusedCustomerIndex = -1;
         _filteredCustomers = _customers.Take(20).ToList();
         _alloc = new Dictionary<long, decimal>();
+        _discount = new(); _discountReason = new();
         _open = new List<OpenInv>();
     }
 
@@ -1261,6 +1328,21 @@
         if (_f.PaymentMethodId <= 0) { _ok = false; _msg = "يرجى تحديد طريقة الدفع"; _activeTab = 0; return; }
         if (_f.Amount <= 0)          { _ok = false; _msg = "يرجى إدخال مبلغ صحيح أكبر من صفر"; _activeTab = 0; return; }
         if (Left < 0)                { _ok = false; _msg = $"الموزّع أكبر من مبلغ الدفعة الكلي بـ {(-Left):N2} ج.م"; _activeTab = 1; return; }
+        foreach (var d in _discount.Where(x => x.Value > 0))
+        {
+            var inv = _open.FirstOrDefault(i => i.InvoiceId == d.Key);
+            if (inv is null) continue;
+            if (inv.IsTaxInvoice)
+            { _ok = false; _msg = $"الفاتورة {inv.InvoiceNumber} فاتورة ضريبية، فلا يجوز عليها خصم تسوية. أصدر إشعارًا دائنًا بقيمة الفرق من شاشة الفواتير."; _activeTab = 1; return; }
+            if (AllocOf(d.Key) <= 0)
+            { _ok = false; _msg = $"خصم التسوية على {inv.InvoiceNumber} يكون مع مبلغ محصَّل موزَّع عليها في نفس السند."; _activeTab = 1; return; }
+            if (string.IsNullOrWhiteSpace(ReasonOf(d.Key)))
+            { _ok = false; _msg = $"سبب خصم التسوية على {inv.InvoiceNumber} إلزامي."; _activeTab = 1; return; }
+            if (d.Value > inv.SettlementDiscountCapRemaining)
+            { _ok = false; _msg = $"خصم التسوية على {inv.InvoiceNumber} تجاوز السقف المتبقي {Money(inv.SettlementDiscountCapRemaining)} ج.م."; _activeTab = 1; return; }
+            if (AllocOf(d.Key) + d.Value > inv.Due)
+            { _ok = false; _msg = $"المحصَّل مع خصم التسوية على {inv.InvoiceNumber} تجاوز المتبقي {Money(inv.Due)} ج.م."; _activeTab = 1; return; }
+        }
 
         _saving = true;
         try
@@ -1275,7 +1357,13 @@
                 chequeDate      = _f.ChequeDate,
                 bankAccount     = _f.BankAccount,
                 notes           = _f.Notes,
-                allocations     = _alloc.Select(a => new { invoiceId = a.Key, amount = a.Value }).ToList()
+                allocations     = _alloc.Select(a => new
+                {
+                    invoiceId = a.Key,
+                    amount = a.Value,
+                    settlementDiscountAmount = DiscountOf(a.Key),
+                    settlementDiscountReason = DiscountOf(a.Key) > 0 ? ReasonOf(a.Key) : null
+                }).ToList()
             });
             _msg = await MsgOf(res);
             _ok  = res.IsSuccessStatusCode;

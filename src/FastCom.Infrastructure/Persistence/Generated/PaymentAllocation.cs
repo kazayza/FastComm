@@ -20,6 +20,15 @@ public partial class PaymentAllocation
     [Column(TypeName = "decimal(19, 4)")]
     public decimal AllocatedAmount { get; set; }
 
+    /* خصم تسوية عند توزيع التحصيل — لا يدخل الخزينة، ويُحتسب ضمن
+       المسوّى على الفاتورة (PaidAmount) بمشغّل قاعدة البيانات.
+       العمودان يضيفهما sql/settlement-discount-20270101.sql. */
+    [Column(TypeName = "decimal(19, 4)")]
+    public decimal SettlementDiscountAmount { get; set; }
+
+    [StringLength(500)]
+    public string? SettlementDiscountReason { get; set; }
+
     [Precision(0)]
     public DateTime CreatedAt { get; set; }
 

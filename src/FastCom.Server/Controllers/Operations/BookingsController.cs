@@ -118,7 +118,7 @@ public class BookingsController : ControllerBase
                 b.Destination != null ? b.Destination.NameAr : null,
                 b.CustomerReference,
                 b.RequestedDate,
-                b.BookingContainerLines.Sum(l => l.RequestedQty),
+                b.BookingContainerLines.Where(l => l.Status != "Cancelled").Sum(l => l.RequestedQty),
                 b.Status, b.CreatedAt,
                 b.TahteeqPort != null ? b.TahteeqPort.NameAr : null))
             .ToListAsync(ct);

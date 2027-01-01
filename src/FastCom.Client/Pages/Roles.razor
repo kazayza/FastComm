@@ -105,7 +105,7 @@
                 </svg>
             </div>
             <h3>ليس لديك صلاحية</h3>
-            <p>ليس لديك صلاحية إدارة الأدوار والصلاحيات (ROLE.MANAGE)</p>
+            <p>ليس لديك صلاحية إدارة الأدوار والصلاحيات</p>
         </div>
     }
     else if (_loading && !_roles.Any())
@@ -1984,7 +1984,12 @@
     private async Task LoadMatrix(RoleItem r)
     {
         _selIds = new();
-        if (r.IsSystem) return;
+        /* دور النظام له كل الصلاحيات تجاوزًا — التفاصيل تعرض الكل لا صفرًا */
+        if (r.IsSystem)
+        {
+            _selIds = _catalog.SelectMany(m => m.Items).Select(i => i.PermissionId).ToHashSet();
+            return;
+        }
         try
         {
             var ids = await Http.GetFromJsonAsync<List<int>>($"api/roles/{r.Id}/permissions");

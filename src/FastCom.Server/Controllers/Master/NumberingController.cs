@@ -1,4 +1,5 @@
 using FastCom.Domain.Entities;
+using FastCom.Server.Services;
 using FastCom.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -48,6 +49,7 @@ public class NumberingController : ControllerBase
         ["CUSTODY"]    = "عهدة",
         ["CUSTOMER"]   = "عميل",
         ["SUPPLIER"]   = "مورد",
+        ["SHIPPING_AGENT"] = "وكيل ملاحي",
         ["DRIVER"]     = "سائق",
         ["EMPLOYEE"]   = "موظف",
         ["VEHICLE"]    = "عربة",
@@ -86,11 +88,11 @@ public class NumberingController : ControllerBase
     public async Task<IActionResult> List([FromQuery] short? year, CancellationToken ct)
     {
         var q = _db.NumberSequences.AsNoTracking().AsQueryable();
-        q = year is null ? q.Where(n => n.Year == (short)DateTime.UtcNow.Year)
-                         : q.Where(n => n.Year == year.Value);
+        /* غياب السنة يعني «الكل»: كل السنوات فعلًا، لا السنة الحالية */
+        if (year is not null) q = q.Where(n => n.Year == year.Value);
 
         var rows = await q
-            .OrderBy(n => n.DocumentType).ThenBy(n => n.BranchId)
+            .OrderByDescending(n => n.Year).ThenBy(n => n.DocumentType).ThenBy(n => n.BranchId)
             .ToListAsync(ct);
 
         return Ok(rows.Select(n => new Item(
@@ -123,17 +125,21 @@ public class NumberingController : ControllerBase
         n.NumberLength = req.NumberLength;
         n.ResetPeriod  = req.ResetPeriod;
 
-        /* 🔴 التعديل على العدّاد — مسموح بس لفوق، أو تصفير.
-           النزول تحت الرقم الحالي = أرقام مكررة. */
+        /* 🔴 التعديل على العدّاد — لفوق فقط، ولا نزول تحت حدّ الأمان
+           (أكبر رقم مستخدم فعلًا) ولو بالتصفير: النزول = أرقام مكررة. */
         if (req.CurrentNumber is not null && req.CurrentNumber.Value != n.CurrentNumber)
         {
             if (req.CurrentNumber.Value < 0)
-                return BadRequest(new { message = "العدّاد ماينفعش يبقى سالب" });
-            if (req.CurrentNumber.Value < n.CurrentNumber && req.CurrentNumber.Value != 0)
+                return BadRequest(new { message = "العدّاد لا يكون سالبًا" });
+            var conn = _db.Database.GetDbConnection();
+            if (conn.State != System.Data.ConnectionState.Open) await conn.OpenAsync(ct);
+            var floor = await NumberingFloor.FloorAsync(conn, n.DocumentType, n.Year, ct);
+            var min = Math.Max(n.CurrentNumber, floor);
+            if (req.CurrentNumber.Value < min)
                 return BadRequest(new
                 {
-                    message = $"العدّاد حاليًا {n.CurrentNumber} — ماينفعش ينزل لـ {req.CurrentNumber.Value} " +
-                              "عشان هتطلع أرقام مكررة. صفّره (0) لو عايز تبدأ من جديد."
+                    message = $"العدّاد حاليًا {n.CurrentNumber} وآخر رقم مستخدم {floor} — " +
+                              $"لا ينزل إلى {req.CurrentNumber.Value} حتى لا تصدر أرقام مكررة."
                 });
             n.CurrentNumber = req.CurrentNumber.Value;
         }
@@ -157,7 +163,13 @@ public class NumberingController : ControllerBase
     [Authorize(Policy = "PERM:MASTERDATA.MANAGE")]
     public async Task<IActionResult> PrepareYear([FromBody] YearIn req, CancellationToken ct)
     {
-        var target = req.Year is > 0 ? req.Year.Value : (short)DateTime.UtcNow.Year;
+        /* بلا سنة محددة: الحالية إن غابت سلاسلها، وإلا القادمة. */
+        var current = (short)DateTime.UtcNow.Year;
+        var target = req.Year is > 0
+            ? req.Year.Value
+            : await _db.NumberSequences.AnyAsync(n => n.Year == current, ct)
+                ? (short)(current + 1)
+                : current;
         if (target < 2020 || target > 2100)
             return BadRequest(new { message = "سنة غير منطقية" });
 
@@ -169,12 +181,14 @@ public class NumberingController : ControllerBase
         if (srcYear == 0)
             return BadRequest(new { message = "مافيش سلاسل موجودة أصلًا — راجع سكربت الـ seed" });
 
-        var exists = await _db.NumberSequences.AnyAsync(n => n.Year == target, ct);
-        if (exists)
-            return BadRequest(new { message = $"سلاسل سنة {target} موجودة بالفعل" });
+        var existing = await _db.NumberSequences.AsNoTracking()
+            .Where(n => n.Year == target)
+            .Select(n => new { n.BranchId, n.DocumentType }).ToListAsync(ct);
 
-        var src = await _db.NumberSequences.AsNoTracking()
-            .Where(n => n.Year == srcYear).ToListAsync(ct);
+        var src = (await _db.NumberSequences.AsNoTracking()
+            .Where(n => n.Year == srcYear).ToListAsync(ct))
+            .Where(s => !existing.Any(e => e.BranchId == s.BranchId && e.DocumentType == s.DocumentType))
+            .ToList();
 
         foreach (var s in src)
         {
@@ -184,14 +198,36 @@ public class NumberingController : ControllerBase
                 DocumentType  = s.DocumentType,
                 Prefix        = s.Prefix,
                 Year          = target,
-                CurrentNumber = 0,                 // 🔴 بتبدأ من الصفر
+                /* 🔴 المستمرة (عميل/وكيل/…) تحمل عدّادها عبر السنوات ولا تُصفَّر؛
+                   السنوية تبدأ من الصفر لأن السنة داخل الرقم. */
+                CurrentNumber = NumberingFloor.IsContinuous(s.ResetPeriod) ? s.CurrentNumber : 0,
                 NumberLength  = s.NumberLength,
                 ResetPeriod   = s.ResetPeriod
             });
         }
 
         await _db.SaveChangesAsync(ct);
-        return Ok(new { message = $"✅ اتعملت {src.Count} سلسلة لسنة {target} — العدّاد من الصفر" });
+
+        /* حدّ الأمان للجديد والقائم معًا: سلسلة جُهّزت بصفر وأكوادها موجودة
+           فعلًا تُرفع فوق آخر كود، فلا يصدر مكرر. */
+        var conn = _db.Database.GetDbConnection();
+        if (conn.State != System.Data.ConnectionState.Open) await conn.OpenAsync(ct);
+        var types = await _db.NumberSequences.AsNoTracking()
+            .Where(n => n.Year == target && n.BranchId == null)
+            .Select(n => n.DocumentType).ToListAsync(ct);
+        var repaired = 0;
+        foreach (var t in types)
+            if (await NumberingFloor.RaiseAsync(conn, t, target, ct)) repaired++;
+
+        if (src.Count == 0 && repaired == 0)
+            return BadRequest(new { message = $"سلاسل سنة {target} موجودة بالفعل كاملة وعدّاداتها سليمة" });
+
+        return Ok(new
+        {
+            message = $"✅ جُهّزت {src.Count} سلسلة لسنة {target}" +
+                      (repaired > 0 ? $"، ورُفع عدّاد {repaired} سلسلة فوق آخر رقم مستخدم" : "") +
+                      " — المستمرة تحمل عدّادها والسنوية من الصفر"
+        });
     }
 
     public record YearIn(short? Year);

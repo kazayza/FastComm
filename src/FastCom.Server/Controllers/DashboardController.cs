@@ -619,7 +619,7 @@ public class DashboardController : ControllerBase
     /// معناها مكانين بيحسبوا نفس الرقم وممكن يختلفوا.
     /// </summary>
     private async Task<decimal> BalanceAsync(CancellationToken ct) =>
-        await _db.CashBoxes.Where(b => !b.IsDeleted)
+        await _db.CashBoxes.Where(b => !b.IsDeleted && b.IsActive && b.Status != "Closed")
             .SumAsync(b => (decimal?)b.CurrentBalance, ct) ?? 0m;
 
     private static int DaysBetween(DateOnly from, DateOnly to) => to.DayNumber - from.DayNumber;

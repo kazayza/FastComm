@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Security.Claims;
 using FastCom.Domain.Entities;
 using FastCom.Infrastructure.Persistence;
+using FastCom.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -20,11 +21,13 @@ public class CustomersController : ControllerBase
 {
     private readonly FastComDbContext _db;
     private readonly ILogger<CustomersController> _logger;
+    private readonly INumberingService _numbers;
 
-    public CustomersController(FastComDbContext db, ILogger<CustomersController> logger)
+    public CustomersController(FastComDbContext db, ILogger<CustomersController> logger, INumberingService numbers)
     {
         _db = db;
         _logger = logger;
+        _numbers = numbers;
     }
 
     private int CurrentUserId() =>
@@ -229,33 +232,8 @@ public class CustomersController : ControllerBase
     }
 
     /// <summary>نادي usp_GetNextNumber بـ CUSTOMER ورجّع الكود.</summary>
-    private async Task<string> GetNextCodeAsync(CancellationToken ct)
-    {
-        var conn = _db.Database.GetDbConnection();
-        if (conn.State != ConnectionState.Open) await conn.OpenAsync(ct);
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandType   = CommandType.StoredProcedure;
-        cmd.CommandText   = "usp_GetNextNumber";
-        cmd.CommandTimeout = 30;
-
-        var pType = cmd.CreateParameter();
-        pType.ParameterName = "@DocumentType"; pType.Value = "CUSTOMER";
-        cmd.Parameters.Add(pType);
-
-        var pBranch = cmd.CreateParameter();
-        pBranch.ParameterName = "@BranchId"; pBranch.Value = DBNull.Value;
-        cmd.Parameters.Add(pBranch);
-
-        var pOut = cmd.CreateParameter();
-        pOut.ParameterName = "@NextNumber";
-        pOut.Direction     = ParameterDirection.Output;
-        pOut.Size          = 40;
-        cmd.Parameters.Add(pOut);
-
-        await cmd.ExecuteNonQueryAsync(ct);
-        return (string)pOut.Value!;
-    }
+    private Task<string> GetNextCodeAsync(CancellationToken ct) =>
+        _numbers.NextAsync("CUSTOMER", ct);
 
     // ══════════════════════════════════════════════════════════════════
     //  📥 استيراد من Excel (🆕 2026-09-14)

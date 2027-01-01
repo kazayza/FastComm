@@ -135,7 +135,8 @@ public class InvoicesController : ControllerBase
         long? PriceRuleId, string Description, decimal Quantity, decimal UnitPrice,
         decimal Discount, int? TaxRateId);
 
-    public record AllocOut(long PaymentId, string PaymentNumber, decimal AllocatedAmount);
+    public record AllocOut(long PaymentId, string PaymentNumber, decimal AllocatedAmount,
+        decimal SettlementDiscountAmount, string? SettlementDiscountReason);
 
     // ═══════════════ LIST ═══════════════
 
@@ -149,7 +150,7 @@ public class InvoicesController : ControllerBase
         var query = _db.Invoices.AsNoTracking().Where(i => !i.IsDeleted);
 
         if (!string.IsNullOrWhiteSpace(status))   query = query.Where(i => i.Status == status);
-        if (!string.IsNullOrWhiteSpace(payStatus)) query = query.Where(i => i.PaymentStatus == payStatus);
+        /* فلتر حالة السداد يُطبَّق بعد الاشتقاق من المبالغ أدناه، لا على الحالة المخزنة */
         if (customerId is not null)               query = query.Where(i => i.CustomerId == customerId);
         if (!string.IsNullOrWhiteSpace(docType))  query = query.Where(i => i.DocumentTypeCode == docType);
         if (!string.IsNullOrWhiteSpace(q))
@@ -158,16 +159,33 @@ public class InvoicesController : ControllerBase
             query = query.Where(i => i.InvoiceNumber.Contains(s) || i.Customer.NameAr.Contains(s));
         }
 
-        var rows = await query
+        var raw = await query
             .OrderByDescending(i => i.InvoiceId)
             .Take(take)
-            .Select(i => new ListItem(
-                i.InvoiceId, i.InvoiceNumber, i.DocumentTypeCode, i.Customer.NameAr,
+            .Select(i => new
+            {
+                i.InvoiceId, i.InvoiceNumber, i.DocumentTypeCode,
+                CustomerName = i.Customer.NameAr,
                 i.InvoiceDate, i.DueDate, i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount,
-                i.GrandTotal - i.PaidAmount, i.Status, i.PaymentStatus,
-                _db.InvoiceItems.Count(x => x.InvoiceId == i.InvoiceId),
-                _db.InvoiceOperations.Count(x => x.InvoiceId == i.InvoiceId)))
+                i.Status,
+                ItemsCount = _db.InvoiceItems.Count(x => x.InvoiceId == i.InvoiceId),
+                OperationsCount = _db.InvoiceOperations.Count(x => x.InvoiceId == i.InvoiceId)
+            })
             .ToListAsync(ct);
+
+        /* حالة السداد والمتبقي مشتقان من المبالغ (شاملًا الضريبة) لا من
+           الحالة المخزنة — فقد تتقادم وتُظهر «مدفوع» مع متبقٍّ قائم. */
+        var rows = raw.Select(i => new ListItem(
+            i.InvoiceId, i.InvoiceNumber, i.DocumentTypeCode, i.CustomerName,
+            i.InvoiceDate, i.DueDate, i.SubTotal, i.TaxTotal,
+            InvoiceMath.Total(i.SubTotal, i.TaxTotal, i.GrandTotal), i.PaidAmount,
+            InvoiceMath.Remaining(i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount),
+            i.Status,
+            InvoiceMath.PaymentStatus(i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount),
+            i.ItemsCount, i.OperationsCount)).ToList();
+
+        if (!string.IsNullOrWhiteSpace(payStatus))
+            rows = rows.Where(r => r.PaymentStatus == payStatus).ToList();
 
         return Ok(rows);
     }
@@ -392,8 +410,11 @@ public class InvoicesController : ControllerBase
             i.CustomerId, cust?.NameAr ?? "—", cust?.TaxNumber,
             displayCustomerName,
             Iso(i.InvoiceDate), IsoN(i.DueDate), i.SubTotal, i.DiscountTotal, i.TaxTotal,
-            i.GrandTotal, i.PaidAmount, i.GrandTotal - i.PaidAmount,
-            i.Status, i.PaymentStatus, cleanNotes, originalNo, i.IssuedAt, i.CurrencyCode,
+            InvoiceMath.Total(i.SubTotal, i.TaxTotal, i.GrandTotal), i.PaidAmount,
+            InvoiceMath.Remaining(i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount),
+            i.Status,
+            InvoiceMath.PaymentStatus(i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount),
+            cleanNotes, originalNo, i.IssuedAt, i.CurrencyCode,
             bookingNumbers, opInfos,
             ManualContainers: manualContainers.Count > 0 ? manualContainers : null,
             ShippingAgents: shippingAgents,
@@ -408,7 +429,8 @@ public class InvoicesController : ControllerBase
             Operations = ops.Select(o => new { o.OperationId, o.OperationNumber }),
             Allocations = await _db.PaymentAllocations.AsNoTracking()
                 .Where(a => a.InvoiceId == id)
-                .Select(a => new AllocOut(a.PaymentId, a.Payment.PaymentNumber, a.AllocatedAmount))
+                .Select(a => new AllocOut(a.PaymentId, a.Payment.PaymentNumber, a.AllocatedAmount,
+                    a.SettlementDiscountAmount, a.SettlementDiscountReason))
                 .ToListAsync(ct)
         });
     }
@@ -581,14 +603,19 @@ public class InvoicesController : ControllerBase
     {
         if (customerId <= 0) return BadRequest(new { message = "اختار العميل" });
 
-        var rows = await _db.Invoices.AsNoTracking()
+        var raw = await _db.Invoices.AsNoTracking()
             .Where(i => !i.IsDeleted && i.CustomerId == customerId &&
-                        i.Status != "Cancelled" && i.Status != "Draft" &&
-                        i.PaymentStatus != "Paid")
+                        i.Status != "Cancelled" && i.Status != "Draft")
             .OrderBy(i => i.InvoiceDate).ThenBy(i => i.InvoiceId)
-            .Select(i => new InvOpt(i.InvoiceId, i.InvoiceNumber, i.GrandTotal,
-                                    i.PaidAmount, i.GrandTotal - i.PaidAmount))
+            .Select(i => new { i.InvoiceId, i.InvoiceNumber, i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount })
             .ToListAsync(ct);
+
+        var rows = raw
+            .Select(i => new InvOpt(i.InvoiceId, i.InvoiceNumber,
+                InvoiceMath.Total(i.SubTotal, i.TaxTotal, i.GrandTotal), i.PaidAmount,
+                InvoiceMath.Remaining(i.SubTotal, i.TaxTotal, i.GrandTotal, i.PaidAmount)))
+            .Where(r => r.Due > 0)
+            .ToList();
 
         return Ok(rows);
     }

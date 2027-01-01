@@ -191,7 +191,12 @@ public class PortalController : ControllerBase
         var openPay = await _db.Payments.AsNoTracking()
             .Where(p => p.CustomerId == id && !p.IsDeleted && p.Status == "Posted" && p.PaymentDate < f)
             .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
-        var opening = openInv - openPay;
+        var openDiscount = await _db.PaymentAllocations.AsNoTracking()
+            .Where(a => a.SettlementDiscountAmount > 0 && a.Payment.CustomerId == id &&
+                        !a.Payment.IsDeleted && a.Payment.Status == "Posted" &&
+                        a.Payment.PaymentDate < f)
+            .SumAsync(a => (decimal?)a.SettlementDiscountAmount, ct) ?? 0m;
+        var opening = openInv - openPay - openDiscount;
 
         /* #106 — الرصيد الافتتاحي المخزن على العميل بنفس معالجة الكشف الداخلي:
            قبل المدة (أو بلا تاريخ) يُطوى في رصيد أول المدة، وداخلها يظهر سطرًا. */
@@ -228,6 +233,18 @@ public class PortalController : ControllerBase
             .OrderBy(p => p.PaymentDate).ThenBy(p => p.PaymentId)
             .Select(p => new PortalStmtLine(p.PaymentDate, "Payment", p.PaymentNumber,
                                             p.Notes ?? "", 0m, p.Amount, 0m))
+            .ToListAsync(ct));
+
+        /* سطر خصم التسوية كما في الكشف الداخلي تمامًا */
+        rows.AddRange(await _db.PaymentAllocations.AsNoTracking()
+            .Where(a => a.SettlementDiscountAmount > 0 && a.Payment.CustomerId == id &&
+                        !a.Payment.IsDeleted && a.Payment.Status == "Posted" &&
+                        a.Payment.PaymentDate >= f && a.Payment.PaymentDate <= tt)
+            .OrderBy(a => a.Payment.PaymentDate).ThenBy(a => a.PaymentAllocationId)
+            .Select(a => new PortalStmtLine(a.Payment.PaymentDate, "SettlementDiscount",
+                a.Invoice.InvoiceNumber,
+                "مع سند التحصيل " + a.Payment.PaymentNumber + " — السبب: " + a.SettlementDiscountReason,
+                0m, a.SettlementDiscountAmount, 0m))
             .ToListAsync(ct));
 
         /* #106 — سطر الرصيد الافتتاحي أولًا حتى يستقر قبل حركات يومه عند الفرز */

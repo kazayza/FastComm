@@ -441,6 +441,17 @@
                     }
                 </div>
 
+                @if (_moveHistory.Count > 0)
+                {
+                    <div class="opf-move-history">
+                        <div class="opf-move-history-title">سجل نقل الرحلات</div>
+                        @foreach (var h in _moveHistory)
+                        {
+                            <div class="opf-move-history-line">@h.Line</div>
+                        }
+                    </div>
+                }
+
                 @if (_showTripForm)
                 {
                     <div class="opf-quickform">
@@ -526,6 +537,10 @@
                                         </td>
                                         <td><span class="opf-status sm @TripStatusClass(t.Status)">@TripStatusAr(t.Status)</span></td>
                                         <td>
+                                            @if (_user?.IsAdmin == true && t.Status != "Cancelled" && _d.Status != "Cancelled")
+                                            {
+                                                <button type="button" class="opf-move-btn" @onclick="() => OpenMoveAsync(t)">نقل إلى طلب آخر</button>
+                                            }
                                             <a class="doc-icon-btn" title="تعديل الرحلة" href="@($"/trips/new/{t.TripId}")">
                                                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9" stroke-linecap="round"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linejoin="round"/></svg>
                                             </a>
@@ -596,7 +611,7 @@
                                 <div class="form-field" style="flex:1">
                                     <label class="field-label">رقم الإيصال</label>
                                     <div class="field-input-group">
-                                        <input type="text" class="field-input" @bind="_qe.ReceiptNumber" />
+                                        <input type="text" class="field-input" maxlength="100" @bind="_qe.ReceiptNumber" />
                                     </div>
                                 </div>
                             }
@@ -654,7 +669,7 @@
                             <div class="form-field" style="flex:1.6">
                                 <label class="field-label">البيان</label>
                                 <div class="field-input-group">
-                                    <input type="text" class="field-input" @bind="_qe.Description" />
+                                    <input type="text" class="field-input" maxlength="500" @bind="_qe.Description" />
                                 </div>
                             </div>
                             <div class="form-field doc-form-action">
@@ -762,6 +777,169 @@
                 }
             </section>
         }
+        @if (_moveTrip is not null)
+        {
+            <div class="opf-move-overlay" @onclick="CloseMove">
+                <div class="opf-move-dialog" @onclick:stopPropagation="true" role="dialog" aria-label="نقل الرحلة إلى طلب آخر">
+                    <div class="opf-move-head">
+                        <div>
+                            <div class="opf-move-title">نقل الرحلة @_moveTrip.TripNumber إلى طلب آخر</div>
+                            <div class="opf-move-sub">من الطلب @_d.OperationNumber — العميل @_d.CustomerName. رقم الرحلة وتواريخها ونولونها لا تتغير، والملف الأصلي يبقى على حالته.</div>
+                        </div>
+                        <button type="button" class="opf-move-x" @onclick="CloseMove" aria-label="إغلاق">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6L6 18M6 6l12 12" stroke-linecap="round"/></svg>
+                        </button>
+                    </div>
+
+                    @if (_moveLoading)
+                    {
+                        <div class="opf-move-note">جارٍ تجهيز بيانات النقل...</div>
+                    }
+                    else if (_movePreview is not null)
+                    {
+                        @if (_movePreview.BlockingInvoices.Count > 0)
+                        {
+                            <div class="opf-move-alert red">
+                                لا يمكن النقل: توجد فاتورة عميل صادرة على هذا الملف
+                                (<b>@string.Join("، ", _movePreview.BlockingInvoices)</b>).
+                                المعالجة تكون بإشعار دائن وفاتورة جديدة، لا بنقل الرحلة.
+                            </div>
+                        }
+                        @if (_movePreview.DraftInvoices.Count > 0)
+                        {
+                            <div class="opf-move-alert amber">
+                                توجد فاتورة عميل غير صادرة بعد على هذا الملف
+                                (<b>@string.Join("، ", _movePreview.DraftInvoices)</b>) — راجعها بعد النقل وعدّل بنودها إن لزم.
+                            </div>
+                        }
+                        @if (_movePreview.SupplierInvoices.Count > 0)
+                        {
+                            <div class="opf-move-alert amber">
+                                نولون الرحلة داخل فاتورة مورد معتمدة
+                                (<b>@string.Join("، ", _movePreview.SupplierInvoices)</b>) — الالتزام للمورد لا يتغير، وتنتقل نسبته إلى الطلب المستقبِل.
+                            </div>
+                        }
+                        @if (_movePreview.OpenCustodies.Count > 0)
+                        {
+                            <div class="opf-move-alert blue">
+                                عهدة مفتوحة على الرحلة تنتقل معها:
+                                @foreach (var c in _movePreview.OpenCustodies)
+                                {
+                                    <span><b>@c.CustodyNumber</b> — المتبقي @c.Remaining.ToString("N2") </span>
+                                }
+                            </div>
+                        }
+                        @if (_movePreview.OtherLinksCount > 0)
+                        {
+                            <div class="opf-move-alert amber">
+                                الرحلة مرتبطة أيضًا بملفات أخرى (@_movePreview.OtherLinksCount) — النقل يغيّر ارتباطها بهذا الملف فقط، وتبقى روابطها الأخرى كما هي.
+                            </div>
+                        }
+                        <div class="opf-move-note">
+                            تنتقل مع الرحلة مصروفاتها (@_movePreview.ExpensesCount مصروفًا بقيمة @_movePreview.ExpensesTotal.ToString("N2"))
+                            وتكلفتها، وتُعاد حساب تكلفة الملفين.
+                            @if (_movePreview.Containers.Count > 0)
+                            {
+                                <span>والحاوية المرتبطة بها (@string.Join("، ", _movePreview.Containers.Select(c => c.ContainerNumber ?? "بدون رقم"))) تنتقل معها بسطر مطابق في حجز الطلب المستقبِل.</span>
+                            }
+                            سطور إيراد الملف الأصلي تبقى كما هي — أضف سطر إيراد الرحلة في الطلب المستقبِل بعد النقل.
+                        </div>
+
+                        <div class="opf-move-modes">
+                            <button type="button" class="@(_moveMode == "existing" ? "opf-move-mode on" : "opf-move-mode")" @onclick='() => _moveMode = "existing"'>طلب قائم</button>
+                            <button type="button" class="@(_moveMode == "new" ? "opf-move-mode on" : "opf-move-mode")" @onclick='() => _moveMode = "new"'>إنشاء طلب جديد</button>
+                        </div>
+
+                        @if (_moveMode == "existing")
+                        {
+                            <div class="form-field">
+                                <label class="field-label">بحث في الطلبات المفتوحة</label>
+                                <div class="field-input-group">
+                                    <input type="text" class="field-input" @bind="_moveSearch" @bind:event="oninput" placeholder="رقم الطلب أو الحجز أو اسم العميل" />
+                                </div>
+                            </div>
+                            <div class="form-field">
+                                <label class="field-label">الطلب المستقبِل <span class="field-required">*</span></label>
+                                <div class="field-select-wrap">
+                                    <select class="field-input field-select" value="@_moveTargetId" @onchange="e => _moveTargetId = ParseLong(e.Value)">
+                                        <option value="0">— اختر الطلب —</option>
+                                        @foreach (var t in FilteredMoveTargets())
+                                        {
+                                            <option value="@t.OperationId">@t.OperationNumber@(string.IsNullOrWhiteSpace(t.BookingReference) ? "" : $" — مرجع الوكيل {t.BookingReference}") — @t.CustomerName — @OpStatusAr(t.Status)</option>
+                                        }
+                                    </select>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="doc-form-row wrap">
+                                <div class="form-field" style="flex:2">
+                                    <label class="field-label">العميل <span class="field-required">*</span></label>
+                                    <div class="field-select-wrap">
+                                        <select class="field-input field-select" value="@_moveNewCustomerId" @onchange="e => _moveNewCustomerId = ParseInt(e.Value)">
+                                            <option value="0">— اختر العميل —</option>
+                                            @foreach (var c in _moveCustomers) { <option value="@c.Id">@c.Label</option> }
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="form-field" style="flex:2">
+                                    <label class="field-label">الوكيل</label>
+                                    <div class="field-select-wrap">
+                                        <select class="field-input field-select" value="@(_moveNewAgentId?.ToString() ?? "")" @onchange="e => _moveNewAgentId = ParseIntN(e.Value)">
+                                            <option value="">— بدون وكيل —</option>
+                                            @foreach (var a in _moveAgents) { <option value="@a.Id">@a.Label</option> }
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="doc-form-row wrap">
+                                <div class="form-field" style="flex:1">
+                                    <label class="field-label">رقم حجز الوكيل للطلب الجديد</label>
+                                    <div class="field-input-group">
+                                        <input type="text" class="field-input" @bind="_moveNewReference" placeholder="رقم الحجز الذي تخصه الرحلة فعلًا" />
+                                    </div>
+                                </div>
+                                <div class="form-field" style="flex:1">
+                                    <label class="field-label">رقم البوليصة</label>
+                                    <div class="field-input-group">
+                                        <input type="text" class="field-input" @bind="_moveNewBl" />
+                                    </div>
+                                </div>
+                            </div>
+                        }
+
+                        @if (MoveCustomerDiffers())
+                        {
+                            <div class="opf-move-alert red">
+                                تنبيه: عميل الطلب المستقبِل مختلف عن عميل الملف الأصلي (@_d.CustomerName).
+                                تكلفة الرحلة ومصروفاتها وعهدتها ستنتقل إلى عميل آخر.
+                                <label class="opf-move-confirm">
+                                    <input type="checkbox" @bind="_moveConfirmDifferent" />
+                                    أؤكد النقل إلى عميل مختلف
+                                </label>
+                            </div>
+                        }
+
+                        <div class="form-field">
+                            <label class="field-label">سبب النقل <span class="field-required">*</span></label>
+                            <div class="field-input-group">
+                                <textarea class="field-input opf-move-reason" @bind="_moveReason" placeholder="سبب مكتوب يظهر في سجل الملفين"></textarea>
+                            </div>
+                        </div>
+
+                        <div class="opf-move-actions">
+                            <button type="button" class="doc-btn" @onclick="CloseMove" disabled="@_moveSaving">إلغاء</button>
+                            <button type="button" class="opf-move-submit" @onclick="SubmitMoveAsync"
+                                    disabled="@(_moveSaving || _movePreview.BlockingInvoices.Count > 0)">
+                                @(_moveSaving ? "جارٍ النقل..." : "تنفيذ النقل")
+                            </button>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
     }
 </div>
 
@@ -944,10 +1122,10 @@
                       (g?.TahteeqPortId is not null ? $"&tahteeqPortId={g.TahteeqPortId}" : "");
             var r = await Http.GetFromJsonAsync<SuggRes>(url);
             if (r is null) { _priceSource = "ما قدرش يجيب السعر"; return; }
-            /* #95 — السعر من قوائم الأسعار بس؛ null ⇒ مفيش قاعدة مطابقة */
+            /* #95 — السعر من قوائم الأسعار بس؛ null ⇒ لا توجد قاعدة مطابقة */
             if (r.UnitPrice is null)
             {   /* #99 — جملة بسيطة بس */
-                _priceSource = "لا يوجد قاعدة تسعير";
+                _priceSource = "لا توجد قاعدة تسعير";
                 return; }
             _newRevPrice = r.UnitPrice.Value;
             _newRevTaxRateId = r.TaxRateId;
@@ -1021,7 +1199,7 @@
 
     private class SuggRes
     {
-        /* #95 — null ⇒ مفيش قاعدة مطابقة في قوائم الأسعار */
+        /* #95 — null ⇒ لا توجد قاعدة مطابقة في قوائم الأسعار */
         public decimal? UnitPrice { get; set; } public decimal? CostPrice { get; set; }
         public int? TaxRateId { get; set; } public long? PriceRuleId { get; set; } public string? Source { get; set; }
     }
@@ -1049,7 +1227,7 @@
               .OrderByDescending(x => x.Count)
               .ToList();
 
-    /* اقتراح فقط — المستخدم يعدّل أو يلغي، ومافيش منع */
+    /* اقتراح فقط — المستخدم يعدّل أو يلغي، ولا يوجد منع */
     private async Task SplitRevenueByDestinationAsync()
     {
         if (_d is null) return;
@@ -1096,7 +1274,7 @@
         {
             var s = await Http.GetFromJsonAsync<SuggRes>(url);
             if (s is null) return;
-            /* #95 — null ⇒ مفيش قاعدة مطابقة؛ ما نلمسش السعر الموجود */
+            /* #95 — null ⇒ لا توجد قاعدة مطابقة؛ ما نلمسش السعر الموجود */
             if (s.UnitPrice is null) return;
             ln.UnitPrice   = s.UnitPrice.Value;
             ln.TaxRateId   = s.TaxRateId;
@@ -1437,6 +1615,7 @@
         foreach (var c in _containers) c.EditBl = c.BLNumber;
         _bkLines  = await SafeGetList<BkLineView>($"api/operations/{Id}/booking-lines");
         _expenses = await SafeGetList<ExpLine>($"api/expenses?operationId={Id}");
+        _moveHistory = await SafeGetList<MoveHistoryLine>($"api/operations/{Id}/trip-move-history");
     }
 
     private async Task<List<Opt>> SafeGet(string url)
@@ -1446,6 +1625,172 @@
     private async Task<List<T>> SafeGetList<T>(string url)
     {
         try { return await Http.GetFromJsonAsync<List<T>>(url) ?? new(); } catch { return new(); }
+    }
+
+
+    /* ═══════ نقل رحلة إلى طلب آخر — لمدير النظام فقط ═══════ */
+    public class MoveHistoryLine { public DateTime CreatedAt { get; set; } public string TripNumber { get; set; } = ""; public string Line { get; set; } = ""; }
+    public class MoveTarget
+    {
+        public long OperationId { get; set; } public string OperationNumber { get; set; } = "";
+        public string? BookingNumber { get; set; } public string? BookingReference { get; set; }
+        public int CustomerId { get; set; } public string CustomerName { get; set; } = "";
+        public string Status { get; set; } = "";
+    }
+    public class MoveCustody { public string CustodyNumber { get; set; } = ""; public decimal Remaining { get; set; } public string Status { get; set; } = ""; }
+    public class MoveContainer { public string? ContainerNumber { get; set; } public string? TypeName { get; set; } }
+    public class MovePreview
+    {
+        public long TripId { get; set; } public string TripNumber { get; set; } = "";
+        public int SourceCustomerId { get; set; }
+        public int? ShippingAgentId { get; set; } public string? BLNumber { get; set; }
+        public List<string> BlockingInvoices { get; set; } = new();
+        public List<string> DraftInvoices { get; set; } = new();
+        public List<string> SupplierInvoices { get; set; } = new();
+        public List<MoveCustody> OpenCustodies { get; set; } = new();
+        public int ExpensesCount { get; set; } public decimal ExpensesTotal { get; set; }
+        public List<MoveContainer> Containers { get; set; } = new();
+        public int OtherLinksCount { get; set; }
+    }
+
+    public class MoveNewRequest
+    {
+        public int CustomerId { get; set; } public int? ShippingAgentId { get; set; }
+        public string? BookingReference { get; set; } public string? BLNumber { get; set; }
+    }
+    public class MovePayload
+    {
+        public string Reason { get; set; } = "";
+        public long? TargetOperationId { get; set; }
+        public MoveNewRequest? NewRequest { get; set; }
+    }
+
+    private List<MoveHistoryLine> _moveHistory = new();
+    private OpTrip? _moveTrip;
+    private MovePreview? _movePreview;
+    private List<MoveTarget> _moveTargets = new();
+    private List<Opt> _moveCustomers = new(), _moveAgents = new();
+    private string _moveMode = "existing";
+    private string _moveSearch = "";
+    private long _moveTargetId;
+    private int _moveNewCustomerId;
+    private int? _moveNewAgentId;
+    private string? _moveNewReference, _moveNewBl, _moveReason;
+    private bool _moveConfirmDifferent, _moveLoading, _moveSaving;
+
+    private static long ParseLong(object? v) => long.TryParse(v?.ToString(), out var n) ? n : 0;
+
+    private static string OpStatusAr(string s) => s switch
+    {
+        "Pending" => "قيد الانتظار", "Assigned" => "تم التعيين",
+        "DriverReceived" => "استلم السائق", "InTransit" => "في الطريق",
+        "Delivered" => "تم التسليم", "ExpensesPending" => "بانتظار المصروفات",
+        "CustodyPending" => "بانتظار العهدة", "ReadyToClose" => "جاهزة للإغلاق",
+        "Closed" => "مغلقة", "Cancelled" => "ملغاة", _ => s
+    };
+
+    private List<MoveTarget> FilteredMoveTargets() =>
+        string.IsNullOrWhiteSpace(_moveSearch)
+            ? _moveTargets
+            : _moveTargets.Where(t =>
+                t.OperationNumber.Contains(_moveSearch, StringComparison.OrdinalIgnoreCase) ||
+                (t.BookingNumber ?? "").Contains(_moveSearch, StringComparison.OrdinalIgnoreCase) ||
+                (t.BookingReference ?? "").Contains(_moveSearch, StringComparison.OrdinalIgnoreCase) ||
+                t.CustomerName.Contains(_moveSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private bool MoveCustomerDiffers()
+    {
+        if (_d is null) return false;
+        if (_moveMode == "existing")
+        {
+            var t = _moveTargets.FirstOrDefault(x => x.OperationId == _moveTargetId);
+            return t is not null && t.CustomerId != _d.CustomerId;
+        }
+        return _moveNewCustomerId > 0 && _moveNewCustomerId != _d.CustomerId;
+    }
+
+    private async Task OpenMoveAsync(OpTrip trip)
+    {
+        _moveTrip = trip;
+        _movePreview = null;
+        _moveMode = "existing";
+        _moveSearch = ""; _moveTargetId = 0;
+        _moveNewReference = null; _moveReason = null;
+        _moveConfirmDifferent = false;
+        _moveLoading = true;
+        try
+        {
+            var tPreview = Http.GetFromJsonAsync<MovePreview>($"api/operations/{Id}/trips/{trip.TripId}/move-preview");
+            var tTargets = SafeGetList<MoveTarget>($"api/operations/move-targets?excludeOperationId={Id}");
+            var tCustomers = SafeGet("api/options/customers");
+            var tAgents = SafeGet("api/shipping-agents/options");
+            await Task.WhenAll(tPreview, tTargets, tCustomers, tAgents);
+            _movePreview = tPreview.Result;
+            _moveTargets = tTargets.Result;
+            _moveCustomers = tCustomers.Result;
+            _moveAgents = tAgents.Result;
+            _moveNewCustomerId = _movePreview?.SourceCustomerId ?? _d?.CustomerId ?? 0;
+            _moveNewAgentId = _movePreview?.ShippingAgentId;
+            _moveNewBl = _movePreview?.BLNumber;
+        }
+        catch
+        {
+            Snackbar.Add("تعذّر تجهيز بيانات النقل", Severity.Error);
+            _moveTrip = null;
+        }
+        finally { _moveLoading = false; }
+    }
+
+    private void CloseMove()
+    {
+        if (_moveSaving) return;
+        _moveTrip = null;
+        _movePreview = null;
+    }
+
+    private async Task SubmitMoveAsync()
+    {
+        if (_moveTrip is null || _movePreview is null) return;
+        if (string.IsNullOrWhiteSpace(_moveReason))
+        { Snackbar.Add("سبب النقل مطلوب", Severity.Warning); return; }
+        if (_moveMode == "existing" && _moveTargetId <= 0)
+        { Snackbar.Add("اختر الطلب المستقبِل", Severity.Warning); return; }
+        if (_moveMode == "new" && _moveNewCustomerId <= 0)
+        { Snackbar.Add("اختر عميل الطلب الجديد", Severity.Warning); return; }
+        if (MoveCustomerDiffers() && !_moveConfirmDifferent)
+        { Snackbar.Add("أكّد النقل إلى عميل مختلف أولًا", Severity.Warning); return; }
+
+        var payload = new MovePayload
+        {
+            Reason = _moveReason.Trim(),
+            TargetOperationId = _moveMode == "existing" ? _moveTargetId : null,
+            NewRequest = _moveMode == "new"
+                ? new MoveNewRequest
+                {
+                    CustomerId = _moveNewCustomerId,
+                    ShippingAgentId = _moveNewAgentId,
+                    BookingReference = string.IsNullOrWhiteSpace(_moveNewReference) ? null : _moveNewReference.Trim(),
+                    BLNumber = string.IsNullOrWhiteSpace(_moveNewBl) ? null : _moveNewBl.Trim()
+                }
+                : null
+        };
+
+        _moveSaving = true;
+        try
+        {
+            var res = await Http.PostAsJsonAsync($"api/operations/{Id}/trips/{_moveTrip.TripId}/move", payload);
+            var msg = await MsgOf(res);
+            if (res.IsSuccessStatusCode)
+            {
+                Snackbar.Add(msg, Severity.Success);
+                _moveTrip = null;
+                _movePreview = null;
+                await LoadAsync();
+            }
+            else Snackbar.Add(msg, Severity.Error);
+        }
+        catch (Exception ex) { Snackbar.Add("تعذّر النقل: " + ex.Message, Severity.Error); }
+        finally { _moveSaving = false; }
     }
 
     private async Task AddTripAsync()
@@ -1804,7 +2149,7 @@
         background: var(--fc-blue-lt); border-color: #cfe0f7; color: #1c4a94;
     }
     .opf-chip.dark b { color: var(--fc-blue-dk); font-weight: 900; }
-    /* تثبيت الأعمدة عشان أرقام الإجمالي تنزل تحت أعمدتها بالظبط */
+    /* تثبيت الأعمدة من أجل أرقام الإجمالي تنزل تحت أعمدتها بالظبط */
     .opf-exp-table { table-layout: fixed; }
     .opf-exp-table td, .opf-exp-table th {
         overflow-wrap: anywhere; word-break: break-word;
@@ -1996,4 +2341,31 @@
         .opf-split-body { flex: 1 1 100%; }
         .opf-split-fix { flex: 1 1 100%; }
     }
+    /* ═══════ نقل رحلة إلى طلب آخر ═══════ */
+    .opf-move-btn { background: #fff; border: 1.5px solid #FF8015; color: #c85e08; border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; font-family: inherit; margin-inline-end: 6px; white-space: nowrap; }
+    .opf-move-btn:hover { background: #fff3e8; }
+    .opf-move-history { margin: 0 0 14px; padding: 11px 14px; background: #eef4ff; border: 1.5px solid #c9dcff; border-radius: 11px; }
+    .opf-move-history-title { font-size: 12.5px; font-weight: 800; color: #0B56DF; margin-bottom: 5px; }
+    .opf-move-history-line { font-size: 12.5px; font-weight: 600; color: #1c2c44; line-height: 1.7; }
+    .opf-move-overlay { position: fixed; inset: 0; background: rgba(13,32,64,.55); z-index: 1200; display: flex; align-items: flex-start; justify-content: center; padding: 28px 14px; overflow-y: auto; direction: rtl; }
+    .opf-move-dialog { background: #fff; border-radius: 16px; width: 100%; max-width: 680px; padding: 20px 22px 22px; box-shadow: 0 18px 50px rgba(11,40,90,.28); font-family: "Cairo",Arial,sans-serif; display: flex; flex-direction: column; gap: 13px; }
+    .opf-move-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 2px solid #0B56DF; padding-bottom: 12px; }
+    .opf-move-title { font-size: 17px; font-weight: 800; color: #0B56DF; }
+    .opf-move-sub { font-size: 12.5px; font-weight: 600; color: #6b7d95; line-height: 1.7; margin-top: 3px; }
+    .opf-move-x { flex: none; background: none; border: none; color: #6b7d95; cursor: pointer; padding: 5px; display: inline-flex; }
+    .opf-move-alert { padding: 11px 14px; border-radius: 11px; font-size: 12.5px; font-weight: 600; line-height: 1.75; }
+    .opf-move-alert.red { background: #fff0f2; border: 1.5px solid #f3b8c2; color: #8f1d30; }
+    .opf-move-alert.amber { background: #fff8e6; border: 1.5px solid #f0d898; color: #7a5a08; }
+    .opf-move-alert.blue { background: #eef4ff; border: 1.5px solid #c9dcff; color: #144a9e; }
+    .opf-move-note { font-size: 12.5px; font-weight: 600; color: #40536e; line-height: 1.8; }
+    .opf-move-modes { display: flex; gap: 8px; }
+    .opf-move-mode { flex: 1; background: #fff; border: 1.5px solid #dde5f0; color: #40536e; border-radius: 10px; padding: 10px; font-size: 13px; font-weight: 800; cursor: pointer; font-family: inherit; }
+    .opf-move-mode.on { background: #0B56DF; border-color: #0B56DF; color: #fff; }
+    .opf-move-confirm { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-weight: 800; cursor: pointer; }
+    .opf-move-reason { min-height: 74px; resize: vertical; }
+    .opf-move-actions { display: flex; justify-content: flex-end; gap: 9px; border-top: 1px solid #dde5f0; padding-top: 14px; }
+    .opf-move-submit { background: #FF8015; border: none; color: #fff; border-radius: 9px; padding: 10px 22px; font-size: 13px; font-weight: 800; cursor: pointer; font-family: inherit; }
+    .opf-move-submit:hover:not(:disabled) { filter: brightness(1.07); }
+    .opf-move-submit:disabled { opacity: .45; cursor: not-allowed; }
+
 </style>

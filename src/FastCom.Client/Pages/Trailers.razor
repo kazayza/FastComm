@@ -72,7 +72,7 @@
             {
                 <div class="fc-table-wrap"><table class="fc-table fc-table-pro">
                     <thead><tr><th>الكود</th><th>رقم اللوحة</th><th>النوع</th><th>المقاس</th>
-                        <th>الملكية</th><th>الحالة</th>
+                        <th>الملكية</th><th>الحالة</th><th>رحلات مرتبطة</th>
                         @if (CanEdit) { <th style="width:130px; text-align:left">إجراءات</th> }</tr></thead>
                     <tbody>
                         @foreach (var t in Filtered)
@@ -80,10 +80,10 @@
                             <tr>
                                 <td><span class="fc-role-chip">@t.TrailerCode</span></td>
                                 <td><div class="fc-cell-main">@(string.IsNullOrWhiteSpace(t.PlateNumber) ? "بدون لوحة" : t.PlateNumber)</div></td>
-                                <td>@t.TrailerType</td>
+                                <td>@TypeAr(t.TrailerType)</td>
                                 <td class="fc-cell-sub">@SizeAr(t.SizeFeet)</td>
                                 <td><span class="@OwnerCls(t.OwnershipType)">@OwnerAr(t.OwnershipType)</span></td>
-                                <td><span class="@StatusCls(t.Status)">@StatusAr(t.Status)</span></td>
+                                <td><span class="@StatusCls(t.Status)">@(t.IsDeleted ? "محذوفة" : StatusAr(t.Status))</span></td><td>@t.TripsCount</td>
                                 @if (CanEdit)
                                 {
                                     <td><div class="fc-row-actions">
@@ -106,7 +106,7 @@
                         }
                         @if (!Filtered.Any())
                         {
-                            <tr><td colspan="7"><div class="fc-empty"><div>لايوجد مقطورات مطابقة</div></div></td></tr>
+                            <tr><td colspan="8"><div class="fc-empty"><div>لايوجد مقطورات مطابقة</div></div></td></tr>
                         }
                     </tbody>
                 </table></div>
@@ -137,7 +137,16 @@
         public byte? SizeFeet { get; set; }
         public string OwnershipType { get; set; } = "";
         public string Status { get; set; } = "";
+        public int    TripsCount    { get; set; }
+        public bool   IsDeleted     { get; set; }
     }
+
+    private static string TypeAr(string t) => t switch
+    {
+        "Flatbed" => "مسطحة", "Container" => "حاويات", "Tanker" => "صهريج",
+        "Box" => "مغلقة", "Curtain" => "ستارة", "Lowbed" => "منخفضة",
+        _ => t.Any(c => c is >= '\u0600' and <= '\u06FF') ? t : "مقطورة"
+    };
 
     private IEnumerable<Item> Filtered => _items
         .Where(t => _tab == "all" || t.Status == _tab)
@@ -161,7 +170,7 @@
         finally { _loading = false; }
     }
 
-    private async Task Reload() { await LoadAsync(); Snackbar.Add("اتحدّث", Severity.Info); }
+    private async Task Reload() { await LoadAsync(); Snackbar.Add("تم التحديث", Severity.Info); }
     private void GoNew() => Nav.NavigateTo("/trailers/new");
     private void GoEdit(Item t) => Nav.NavigateTo($"/trailers/new/{t.TrailerId}");
 

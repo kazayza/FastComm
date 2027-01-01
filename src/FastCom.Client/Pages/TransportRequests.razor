@@ -142,8 +142,8 @@
                     {
                         var count = t.Key == "all"
                             ? _items.Count
-                            : t.Key == "open"
-                                ? _items.Count(o => OpenStatuses.Contains(o.Status))
+                            : t.Key == "other-open"
+                                ? _items.Count(o => IsOtherOpen(o.Status))
                                 : _items.Count(o => o.Status == t.Key);
 
                         <button class="op-status-tab @(_tab == t.Key ? "active" : "")"
@@ -700,19 +700,23 @@
     private string _tab    = "all";
     private bool   _fabOpen;
 
+    private static bool IsOtherOpen(string s) =>
+        OpenStatuses.Contains(s) && s is not ("Pending" or "InTransit" or "Delivered");
+
     private static readonly string[] OpenStatuses =
     {
         "Pending", "Assigned", "DriverReceived", "InTransit",
         "Delivered", "ExpensesPending", "CustodyPending", "ReadyToClose"
     };
 
+    /* تبويبات لا تتداخل: مجموع أعدادها (عدا «الكل») يساوي الإجمالي */
     private static readonly (string Key, string Value)[] _statusTabs =
     {
         ("all",        "الكل"),
-        ("open",       "جارية"),
         ("Pending",    "قيد الانتظار"),
         ("InTransit",  "في الطريق"),
         ("Delivered",  "مُسلّمة"),
+        ("other-open", "جارية أخرى"),
         ("Closed",     "مغلقة"),
         ("Cancelled",  "ملغاة")
     };
@@ -723,6 +727,7 @@
         {
             IEnumerable<Item> q = _items;
             if (_tab == "open") q = q.Where(o => OpenStatuses.Contains(o.Status));
+            else if (_tab == "other-open") q = q.Where(o => IsOtherOpen(o.Status));
             else if (_tab != "all") q = q.Where(o => o.Status == _tab);
 
             if (!string.IsNullOrWhiteSpace(_search))

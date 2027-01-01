@@ -529,7 +529,16 @@ public class TreasuryController : ControllerBase
                         p.PaymentDate < DateOnly.FromDateTime(from ?? DateTime.MinValue))
             .SumAsync(p => (decimal?)p.Amount, ct) ?? 0;
 
-        var opening = openingInvoices - openingPayments;
+        /* خصومات تسوية ما قبل المدة تخفض الرصيد المرحل مثل التحصيل،
+           لكنها ليست نقدًا دخل الخزينة. */
+        var openingDiscounts = await _db.PaymentAllocations.AsNoTracking()
+            .Where(a => a.SettlementDiscountAmount > 0 &&
+                        a.Payment.CustomerId == customerId && a.Payment.Status == "Posted" &&
+                        !a.Payment.IsDeleted &&
+                        a.Payment.PaymentDate < DateOnly.FromDateTime(from ?? DateTime.MinValue))
+            .SumAsync(a => (decimal?)a.SettlementDiscountAmount, ct) ?? 0;
+
+        var opening = openingInvoices - openingPayments - openingDiscounts;
 
         /* #106 — الرصيد الافتتاحي المخزن على العميل (موقع الإشارة):
            - بلا تاريخ أو تاريخه قبل بداية المدة: يُطوى داخل «رصيد أول المدة».
@@ -569,6 +578,23 @@ public class TreasuryController : ControllerBase
             .Select(p => new { p.PaymentDate, p.PaymentNumber, p.Amount, p.ChequeNumber, p.Notes })
             .ToListAsync(ct);
 
+        /* سطر مستقل لكل خصم تسوية بجانب سطر التحصيل: دائن يخفض رصيد
+           العميل، وبيانه سببه ورقم سند التحصيل الذي رافقه. */
+        var discounts = await _db.PaymentAllocations.AsNoTracking()
+            .Where(a => a.SettlementDiscountAmount > 0 &&
+                        a.Payment.CustomerId == customerId && a.Payment.Status == "Posted" &&
+                        !a.Payment.IsDeleted &&
+                        a.Payment.PaymentDate >= DateOnly.FromDateTime(from ?? DateTime.MinValue) &&
+                        a.Payment.PaymentDate < DateOnly.FromDateTime(end))
+            .OrderBy(a => a.Payment.PaymentDate).ThenBy(a => a.PaymentAllocationId)
+            .Select(a => new
+            {
+                a.Payment.PaymentDate, a.Payment.PaymentNumber,
+                a.Invoice.InvoiceNumber, a.SettlementDiscountAmount,
+                a.SettlementDiscountReason
+            })
+            .ToListAsync(ct);
+
         var lines = invoices
             .Select(i => new StmtLine(i.InvoiceDate.ToDateTime(TimeOnly.MinValue),
                 i.DocumentTypeCode == "CreditNote" ? "CreditNote" : "Invoice",
@@ -577,6 +603,10 @@ public class TreasuryController : ControllerBase
             .Concat(payments.Select(p => new StmtLine(p.PaymentDate.ToDateTime(TimeOnly.MinValue),
                 "Payment", p.PaymentNumber,
                 p.ChequeNumber != null ? "شيك " + p.ChequeNumber : p.Notes, 0, p.Amount, 0)))
+            .Concat(discounts.Select(d => new StmtLine(d.PaymentDate.ToDateTime(TimeOnly.MinValue),
+                "SettlementDiscount", d.InvoiceNumber,
+                $"مع سند التحصيل {d.PaymentNumber} — السبب: {d.SettlementDiscountReason}",
+                0, d.SettlementDiscountAmount, 0)))
             .OrderBy(l => l.Date)
             .ToList();
 
@@ -963,6 +993,7 @@ public class TreasuryController : ControllerBase
             "Invoice" => supplierMode ? "فاتورة مورد" : "فاتورة مبيعات",
             "CreditNote" => "إشعار دائن",
             "Payment" => supplierMode ? "سند صرف" : "سند قبض",
+            "SettlementDiscount" => "خصم تسوية",
             "OpeningBalance" => "رصيد افتتاحي",
             "Freight" => "نولون نقلة",
             "CustodyFreight" => "سلفة نولون",

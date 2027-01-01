@@ -17,7 +17,15 @@ public class CompanyInfo
     public string? LogoPath     { get; set; }
 
     /// <summary>الاسم اللي بيتعرض في الـ Header.</summary>
-    public string DisplayName => string.IsNullOrWhiteSpace(TradeNameAr) ? LegalNameAr : TradeNameAr;
+    public string DisplayName
+    {
+        get
+        {
+            var name = string.IsNullOrWhiteSpace(TradeNameAr) ? LegalNameAr : TradeNameAr;
+            /* اسم مخزن بالإنجليزية فقط لا يُعرض كما هو في الواجهة العربية */
+            return name.Any(c => c is >= '\u0600' and <= '\u06FF') ? name : "فاست كوم";
+        }
+    }
 
     // 🔍 للتشخيص — الـ API بيرجّعها لو فيه مشكلة
     public string? Error      { get; set; }

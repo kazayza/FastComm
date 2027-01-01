@@ -9,6 +9,11 @@ using ApexCharts;
 
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
 
+/* الثقافة العربية افتراضيًا: التواريخ والأشهر بالعربية في كل الشاشات */
+var arEg = new System.Globalization.CultureInfo("ar-EG");
+System.Globalization.CultureInfo.DefaultThreadCurrentCulture = arEg;
+System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = arEg;
+
 builder.RootComponents.Add<App>("#app");
 builder.RootComponents.Add<HeadOutlet>("head::after");
 
@@ -80,4 +85,7 @@ builder.Services.AddScoped<HealthService>();
 
 var host = builder.Build();
 
+/* لا انتظار لأي استدعاء JS قبل RunAsync: التشغيل البيني لا يعمل قبل
+   بدء المضيف، والانتظار هنا يعلّق التطبيق على شاشة التحميل أبدًا.
+   تدفئة ذاكرة المستخدم تتم في App.razor بعد بدء الرسم. */
 await host.RunAsync();

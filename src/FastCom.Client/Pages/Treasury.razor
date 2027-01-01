@@ -68,7 +68,7 @@
                     <div class="tr-kpi-card @(_kpi == "Receipt" ? "tr-kpi-active" : "")" @onclick='() => SetKpi("Receipt")' role="button" tabindex="0" title="فلترة الواردات اليومية">
                         <div class="tr-kpi-icon kpi-green" aria-hidden="true">
                             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                                <rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01" stroke-linecap="round"/>
                             </svg>
                         </div>
                         <div class="tr-kpi-info">
@@ -177,7 +177,7 @@
                             <div class="tr-box-amount @(b.CurrentBalance >= 0 ? "bal-pos" : "bal-neg")">
                                 @Money(b.CurrentBalance)
                             </div>
-                            <div class="tr-box-currency">@b.CurrencyCode</div>
+                            <div class="tr-box-currency">ج.م</div>
                         </div>
                         @if (CanManage)
                         {
@@ -949,7 +949,7 @@
                 <div class="tr-settle-box">
                     <div class="tr-settle-label">الرصيد القابل للترحيل والخصم</div>
                     <div class="tr-settle-amount @(_settleTarget.CurrentBalance >= 0 ? "bal-pos" : "bal-neg")">
-                        @Money(_settleTarget.CurrentBalance) @_settleTarget.CurrencyCode
+                        @Money(_settleTarget.CurrentBalance) ج.م
                     </div>
                 </div>
                 <p class="tr-settle-note">
@@ -1699,7 +1699,7 @@
         public string? Description   { get; set; }
     }
 
-    private decimal TotalBalance => _boxes.Sum(b => b.CurrentBalance);
+    private decimal TotalBalance => _boxes.Where(b => b.IsActive && b.Status != "Closed").Sum(b => b.CurrentBalance);
     private IEnumerable<Tx> Posted => _txs.Where(t => t.Status == "Posted");
 
     private decimal TodayIn => Posted
@@ -1926,7 +1926,7 @@
             _vcInvoices = await Http.GetFromJsonAsync<List<VcInv>>(
                 $"api/payments/open-invoices?customerId={_vcCustomer}") ?? new();
             if (_vcInvoices.Count == 0)
-            { _vcOk = false; _vcMsg = "مافيش فواتير غير مسددة على العميل ده"; }
+            { _vcOk = false; _vcMsg = "لا توجد فواتير غير مسددة على هذا العميل"; }
         }
         catch (Exception ex) { _vcOk = false; _vcMsg = "تعذر جلب الفواتير: " + ex.Message; }
     }
@@ -1946,7 +1946,7 @@
         if (_vcMethod <= 0)   { _vcOk = false; _vcMsg = "اختر طريقة الدفع"; return; }
         var inv2 = _vcInvoices.FirstOrDefault(x => x.InvoiceId == _vcInvoice);
         if (_vcAmount <= 0 || (inv2 is not null && _vcAmount > inv2.Due))
-        { _vcOk = false; _vcMsg = $"المبلغ لازم يكون أكتر من صفر ومش أكتر من المتبقي ({(inv2?.Due ?? 0):N2})"; return; }
+        { _vcOk = false; _vcMsg = $"المبلغ يجب أن يكون أكتر من صفر ولا أكثر من المتبقي ({(inv2?.Due ?? 0):N2})"; return; }
 
         _vcSaving = true;
         try

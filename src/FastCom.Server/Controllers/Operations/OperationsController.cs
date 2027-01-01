@@ -190,7 +190,7 @@ public class OperationsController : ControllerBase
                 o.Destination != null ? o.Destination.NameAr : null,
                 o.TahteeqPort != null ? o.TahteeqPort.NameAr : null,
                 o.PlannedDate, o.Status,
-                o.Booking != null ? o.Booking.BookingContainerLines.Sum(l => l.RequestedQty) : 0,
+                o.Booking != null ? o.Booking.BookingContainerLines.Where(l => l.Status != "Cancelled").Sum(l => l.RequestedQty) : 0,
 _db.TripOperations.Count(to => to.OperationId == o.OperationId && to.Status != "Cancelled"),
                 hasFin ? o.RevenueNet : 0m, hasFin ? o.RevenueTax : 0m, hasFin ? o.ActualCost : 0m, o.CreatedAt,
                 hasFin ? o.BillableRevenue : 0m,
@@ -248,6 +248,61 @@ _db.TripOperations.Count(to => to.OperationId == o.OperationId && to.Status != "
                 && !_db.TripOperations.Any(to => to.OperationId == o.OperationId && to.Status != "Cancelled"
                                  && to.Trip.Status != "Completed" && to.Trip.Status != "Cancelled")))
             .ToListAsync(ct);
+
+        if (hasFin && rows.Count > 0)
+        {
+            /* التكلفة بنفس تعريف تقارير الربحية حرفيًا — مصدر واحد للربح:
+               مصروفات مباشرة (عدا سلف النولون) ناقص المحمّل على العميل
+               + توزيع تكلفة الرحلات + نصيب نولون السائق لرحلة بدأت فعلًا.
+               العمود المخزن ActualCost قد يتقادم فيختلف ربح الشاشة عن التقرير. */
+            var opIds = rows.Select(r => r.OperationId).ToList();
+            var exp = await _db.Expenses.AsNoTracking()
+                .Where(e => !e.IsDeleted && e.Status != "Cancelled"
+                            && e.OperationId != null && opIds.Contains(e.OperationId.Value)
+                            && !e.ExpenseType.IsFreightAdvance)
+                .Select(e => new { OpId = e.OperationId!.Value, e.Amount, e.BillableAmount })
+                .ToListAsync(ct);
+            var alloc = await _db.TripCostAllocations.AsNoTracking()
+                .Where(a => opIds.Contains(a.OperationId))
+                .Select(a => new { a.OperationId, a.AllocatedAmount }).ToListAsync(ct);
+            var links = await _db.TripOperations.AsNoTracking()
+                .Where(to => opIds.Contains(to.OperationId))
+                .Select(to => new { to.TripId, to.OperationId }).ToListAsync(ct);
+            var tripIds = links.Select(x => x.TripId).Distinct().ToList();
+            var freightByOp = new Dictionary<long, decimal>();
+            if (tripIds.Count > 0)
+            {
+                var allLinks = await _db.TripOperations.AsNoTracking()
+                    .Where(to => tripIds.Contains(to.TripId))
+                    .Select(to => new { to.TripId, to.OperationId }).ToListAsync(ct);
+                var freights = (await _db.Trips.AsNoTracking()
+                        .Where(t => tripIds.Contains(t.TripId) && !t.IsDeleted && t.FreightAmount != null
+                                    && t.Status != "Cancelled"
+                                    && (t.ActualStartAt != null || t.ActualEndAt != null))
+                        .Select(t => new { t.TripId, t.FreightAmount }).ToListAsync(ct))
+                    .ToDictionary(x => x.TripId, x => x.FreightAmount!.Value);
+                var perTrip = allLinks.GroupBy(x => x.TripId)
+                    .ToDictionary(g => g.Key, g => g.Select(x => x.OperationId).Distinct().Count());
+                foreach (var l in links)
+                {
+                    if (!freights.TryGetValue(l.TripId, out var fr) || fr <= 0) continue;
+                    var cnt = perTrip.TryGetValue(l.TripId, out var c) && c > 0 ? c : 1;
+                    freightByOp.TryGetValue(l.OperationId, out var cur);
+                    freightByOp[l.OperationId] = cur + Math.Round(fr / cnt, 4, MidpointRounding.AwayFromZero);
+                }
+            }
+            var expByOp = exp.GroupBy(x => x.OpId).ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+            var bilByOp = exp.GroupBy(x => x.OpId).ToDictionary(g => g.Key, g => g.Sum(x => x.BillableAmount ?? 0m));
+            var alByOp  = alloc.GroupBy(x => x.OperationId).ToDictionary(g => g.Key, g => g.Sum(x => x.AllocatedAmount));
+            rows = rows.Select(r => r with
+            {
+                ActualCost =
+                    (expByOp.TryGetValue(r.OperationId, out var e) ? e : 0m)
+                    - (bilByOp.TryGetValue(r.OperationId, out var b) ? b : 0m)
+                    + (alByOp.TryGetValue(r.OperationId, out var a) ? a : 0m)
+                    + (freightByOp.TryGetValue(r.OperationId, out var fr2) ? fr2 : 0m)
+            }).ToList();
+        }
 
         return Ok(rows);
     }

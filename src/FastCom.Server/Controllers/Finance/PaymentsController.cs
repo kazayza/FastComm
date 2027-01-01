@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using FastCom.Domain.Entities;
 using FastCom.Infrastructure.Persistence;
+using FastCom.Server.Auth;
 using FastCom.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -26,10 +27,15 @@ public class PaymentsController : ControllerBase
     private readonly ICashBook _cash;
 
     private readonly Services.IAuditService _audit;
+    private readonly IPermissionService _perms;
 
     public PaymentsController(FastComDbContext db, INumberingService numbers, ISettingsService settings,
-                              ICashBook cash, Services.IAuditService audit)
-    { _db = db; _numbers = numbers; _settings = settings; _cash = cash; _audit = audit; }
+                              ICashBook cash, Services.IAuditService audit, IPermissionService perms)
+    { _db = db; _numbers = numbers; _settings = settings; _cash = cash; _audit = audit; _perms = perms; }
+
+    /* صلاحية خصم التسوية المستقلة — تُمنح لمدير النظام في سكريبت الإضافة،
+       ويمنحها هو لمن يشاء من شاشة الأدوار والصلاحيات. */
+    public const string SettlementDiscountPermission = "PAYMENT.SETTLEMENT_DISCOUNT";
 
     private int CurrentUserId() =>
         int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : -1;
@@ -53,7 +59,10 @@ public class PaymentsController : ControllerBase
 
     // ═══════════════ DTOs ═══════════════
 
-    public record AllocIn(long InvoiceId, decimal Amount);
+    /* Amount = المحصَّل نقدًا/بنكيًا فقط. SettlementDiscountAmount = خصم
+       التسوية على نفس الفاتورة (لا يدخل الخزينة)، وسببه إلزامي عند وجوده. */
+    public record AllocIn(long InvoiceId, decimal Amount,
+        decimal SettlementDiscountAmount = 0, string? SettlementDiscountReason = null);
 
     public record PaymentUpsert(int CustomerId, string? PaymentDate, int PaymentMethodId,
         decimal Amount, string? ChequeNumber, string? ChequeDate, string? BankAccount,
@@ -72,7 +81,8 @@ public class PaymentsController : ControllerBase
         string? Notes, string Status, decimal Allocated, decimal Unallocated);
 
     public record AllocOut(long PaymentAllocationId, long InvoiceId, string InvoiceNumber,
-        decimal AllocatedAmount, decimal InvoiceTotal, decimal InvoicePaid);
+        decimal AllocatedAmount, decimal InvoiceTotal, decimal InvoicePaid,
+        decimal SettlementDiscountAmount, string? SettlementDiscountReason);
 
     // ═══════════════ LIST ═══════════════
 
@@ -129,7 +139,8 @@ public class PaymentsController : ControllerBase
         var allocs = await _db.PaymentAllocations.AsNoTracking()
             .Where(a => a.PaymentId == id)
             .Select(a => new AllocOut(a.PaymentAllocationId, a.InvoiceId, a.Invoice.InvoiceNumber,
-                a.AllocatedAmount, a.Invoice.GrandTotal, a.Invoice.PaidAmount))
+                a.AllocatedAmount, a.Invoice.GrandTotal, a.Invoice.PaidAmount,
+                a.SettlementDiscountAmount, a.SettlementDiscountReason))
             .ToListAsync(ct);
 
         var cust = await _db.Customers.AsNoTracking()
@@ -172,15 +183,29 @@ public class PaymentsController : ControllerBase
                         i.Status != "Cancelled" && i.Status != "Draft" &&
                         i.PaymentStatus != "Paid")
             .OrderBy(i => i.InvoiceDate).ThenBy(i => i.InvoiceId)
-            .Select(i => new OpenInv(i.InvoiceId, i.InvoiceNumber, i.InvoiceDate, i.GrandTotal,
-                                     i.PaidAmount, i.GrandTotal - i.PaidAmount))
+            .Select(i => new
+            {
+                i.InvoiceId, i.InvoiceNumber, i.InvoiceDate, i.GrandTotal, i.PaidAmount,
+                IsTaxInvoice = i.InvoiceType == "Tax" || i.TaxTotal > 0,
+                DiscountSoFar = _db.PaymentAllocations
+                    .Where(a => a.InvoiceId == i.InvoiceId && a.Payment.Status == "Posted" &&
+                                !a.Payment.IsDeleted)
+                    .Sum(a => (decimal?)a.SettlementDiscountAmount) ?? 0
+            })
             .ToListAsync(ct);
 
-        return Ok(rows.Where(r => r.Due != 0));
+        var (pct, capAmount) = await SettlementDiscountCapsAsync(ct);
+        return Ok(rows
+            .Select(r => new OpenInv(r.InvoiceId, r.InvoiceNumber, r.InvoiceDate, r.GrandTotal,
+                r.PaidAmount, r.GrandTotal - r.PaidAmount, r.IsTaxInvoice,
+                r.IsTaxInvoice ? 0 : Math.Max(0,
+                    SettlementDiscountCap(r.GrandTotal, pct, capAmount) - r.DiscountSoFar)))
+            .Where(r => r.Due != 0));
     }
 
     public record OpenInv(long InvoiceId, string InvoiceNumber, DateOnly InvoiceDate,
-                          decimal GrandTotal, decimal PaidAmount, decimal Due);
+                          decimal GrandTotal, decimal PaidAmount, decimal Due,
+                          bool IsTaxInvoice, decimal SettlementDiscountCapRemaining);
 
     // ═══════════════ CREATE ═══════════════
 
@@ -188,6 +213,13 @@ public class PaymentsController : ControllerBase
     [Authorize(Policy = "PERM:PAYMENT.CREATE")]
     public async Task<IActionResult> Create([FromBody] PaymentUpsert req, CancellationToken ct)
     {
+        if (req?.Allocations?.Any(a => a.SettlementDiscountAmount > 0) == true &&
+            !await _perms.HasAsync(CurrentUserId(), SettlementDiscountPermission, ct))
+            return StatusCode(403, new
+            {
+                message = "ليس لديك صلاحية خصم التسوية عند التحصيل. اطلب منحك صلاحية PAYMENT.SETTLEMENT_DISCOUNT من مدير النظام."
+            });
+
         var err = await ValidateAsync(req, ct);
         if (err is not null) return BadRequest(new { message = err });
 
@@ -225,6 +257,9 @@ public class PaymentsController : ControllerBase
                     PaymentId       = p.PaymentId,
                     InvoiceId       = a.InvoiceId,
                     AllocatedAmount = a.Amount,
+                    SettlementDiscountAmount = a.SettlementDiscountAmount,
+                    SettlementDiscountReason = a.SettlementDiscountAmount > 0
+                        ? B(a.SettlementDiscountReason) : null,
                     CreatedAt       = DateTime.UtcNow,
                     CreatedBy       = CurrentUserId()
                 });
@@ -255,6 +290,19 @@ public class PaymentsController : ControllerBase
             }
 
             await _db.Database.CommitTransactionAsync(ct);
+
+            /* سجل مراجعة لكل خصم تسوية — بعد الالتزام حتى لا يُسجَّل ما تراجع. */
+            foreach (var a in (req.Allocations ?? new List<AllocIn>()).Where(x => x.SettlementDiscountAmount > 0))
+            {
+                var invNo = await _db.Invoices.AsNoTracking()
+                    .Where(i => i.InvoiceId == a.InvoiceId)
+                    .Select(i => i.InvoiceNumber).FirstOrDefaultAsync(ct);
+                await _audit.LogAsync(Services.AuditActions.Settle, "PaymentAllocation",
+                    p.PaymentId.ToString(),
+                    newValues: $"Invoice={invNo} Collected={a.Amount} SettlementDiscount={a.SettlementDiscountAmount} Reason={B(a.SettlementDiscountReason)}",
+                    description: $"خصم تسوية {a.SettlementDiscountAmount:N2} على الفاتورة {invNo} مع التحصيل {p.PaymentNumber} — السبب: {B(a.SettlementDiscountReason)}",
+                    ct: ct);
+            }
 
             var left = req.Amount - allocated;
             var baseMsg = left > 0
@@ -344,9 +392,12 @@ public class PaymentsController : ControllerBase
 
         /* 🔴 سجل المراجعة — **بعد الـ Commit** عشان لو حصل rollback
               الـ audit مايتسجلش لحاجة محصلتش. */
+        var voidedDiscount = allocs.Sum(a => a.SettlementDiscountAmount);
         await _audit.LogAsync(Services.AuditActions.Cancel, "Payment", p.PaymentId.ToString(),
-            oldValues: $"Number={p.PaymentNumber} Amount={p.Amount}",
-            description: $"إلغاء الدفعة {p.PaymentNumber} ورجوع المديونية على الفواتير", ct: ct);
+            oldValues: $"Number={p.PaymentNumber} Amount={p.Amount} SettlementDiscount={voidedDiscount}",
+            description: voidedDiscount > 0
+                ? $"إلغاء الدفعة {p.PaymentNumber} ورجوع المديونية على الفواتير، وعكس خصم تسوية قدره {voidedDiscount:N2}"
+                : $"إلغاء الدفعة {p.PaymentNumber} ورجوع المديونية على الفواتير", ct: ct);
 
         return Ok(new { message = $"❌ اتلغت الدفعة {p.PaymentNumber} ورجعت المديونية على الفواتير" });
     }
@@ -384,9 +435,16 @@ public class PaymentsController : ControllerBase
             if (total > r.Amount)
                 return $"الموزّع {total:N2} أكتر من مبلغ الدفعة {r.Amount:N2}";
 
+            var (discPct, discCapAmount) = await SettlementDiscountCapsAsync(ct);
             foreach (var a in r.Allocations)
             {
                 if (a.Amount <= 0) return "مبلغ التوزيع لازم يكون أكتر من صفر";
+                if (a.SettlementDiscountAmount < 0) return "خصم التسوية لا يكون سالبًا";
+                if (a.SettlementDiscountAmount > 0 &&
+                    string.IsNullOrWhiteSpace(a.SettlementDiscountReason))
+                    return "سبب خصم التسوية إلزامي";
+                if (a.SettlementDiscountReason is { Length: > 500 })
+                    return "سبب خصم التسوية طويل — 500 حرف أقصى حد";
 
                 var inv = await _db.Invoices.AsNoTracking()
                     .FirstOrDefaultAsync(i => i.InvoiceId == a.InvoiceId && !i.IsDeleted, ct);
@@ -398,13 +456,40 @@ public class PaymentsController : ControllerBase
                 if (inv.Status == "Draft")
                     return $"الفاتورة {inv.InvoiceNumber} لسه مسودة — صدّرها الأول";
 
-                var paid = await _db.PaymentAllocations.AsNoTracking()
+                if (a.SettlementDiscountAmount > 0)
+                {
+                    /* الفاتورة الضريبية لا تُسوّى بخصم صامت: الضريبة يجب أن
+                       تُخفَّض بمستند مقابل، وهو الإشعار الدائن القائم. */
+                    if (inv.InvoiceType == "Tax" || inv.TaxTotal > 0)
+                        return $"الفاتورة {inv.InvoiceNumber} فاتورة ضريبية، فلا يجوز عليها خصم تسوية عند التحصيل. أصدر إشعارًا دائنًا بقيمة الفرق من شاشة الفواتير، ثم حصّل الباقي.";
+                    if (inv.DocumentTypeCode != "Invoice")
+                        return $"خصم التسوية يكون على فاتورة عادية فقط، و{inv.InvoiceNumber} ليست كذلك.";
+                }
+
+                /* المسوّى سابقًا = المحصَّل + خصومات التسوية السابقة، وهو
+                   نفسه PaidAmount الذي يحسبه المشغّل. */
+                var settled = await _db.PaymentAllocations.AsNoTracking()
                     .Where(x => x.InvoiceId == inv.InvoiceId && x.Payment.Status == "Posted" &&
                                 !x.Payment.IsDeleted)
-                    .SumAsync(x => (decimal?)x.AllocatedAmount, ct) ?? 0;
+                    .SumAsync(x => (decimal?)(x.AllocatedAmount + x.SettlementDiscountAmount), ct) ?? 0;
 
-                if (paid + a.Amount > inv.GrandTotal)
-                    return $"{inv.InvoiceNumber}: المتبقي {inv.GrandTotal - paid:N2} بس";
+                if (settled + a.Amount + a.SettlementDiscountAmount > inv.GrandTotal)
+                    return $"{inv.InvoiceNumber}: المتبقي {inv.GrandTotal - settled:N2} بس، والمحصَّل مع خصم التسوية لا يتجاوزانه";
+
+                if (a.SettlementDiscountAmount > 0)
+                {
+                    /* السقف تراكمي على الفاتورة كلها حتى لا يُجزَّأ الخصم
+                       على دفعات للتحايل عليه. */
+                    var discountSoFar = await _db.PaymentAllocations.AsNoTracking()
+                        .Where(x => x.InvoiceId == inv.InvoiceId && x.Payment.Status == "Posted" &&
+                                    !x.Payment.IsDeleted)
+                        .SumAsync(x => (decimal?)x.SettlementDiscountAmount, ct) ?? 0;
+                    var cap = SettlementDiscountCap(inv.GrandTotal, discPct, discCapAmount);
+                    if (discountSoFar + a.SettlementDiscountAmount > cap)
+                        return $"{inv.InvoiceNumber}: خصم التسوية تجاوز السقف المسموح {cap:N2} على هذه الفاتورة" +
+                               (discountSoFar > 0 ? $"، وقد سبق منح {discountSoFar:N2} منها" : "") +
+                               ". ما فوق السقف يحتاج تعديل إعدادات السقف من مدير النظام أو إشعارًا دائنًا.";
+                }
             }
 
             var dup = r.Allocations.GroupBy(a => a.InvoiceId).Any(g => g.Count() > 1);
@@ -412,5 +497,21 @@ public class PaymentsController : ControllerBase
         }
 
         return null;
+    }
+
+    private async Task<(decimal Percent, decimal Amount)> SettlementDiscountCapsAsync(CancellationToken ct) =>
+        (await _settings.GetDecimalAsync(SettingKeys.SettlementDiscountMaxPercent,
+                                         SettingDefaults.SettlementDiscountMaxPercent, ct),
+         await _settings.GetDecimalAsync(SettingKeys.SettlementDiscountMaxAmount,
+                                         SettingDefaults.SettlementDiscountMaxAmount, ct));
+
+    /* السقف = الأقل من النسبة من قيمة الفاتورة والمبلغ الثابت.
+       صفر أو أقل في أحدهما يلغي ذلك الحد وحده، وكلاهما كذلك يعني لا خصم. */
+    private static decimal SettlementDiscountCap(decimal invoiceTotal, decimal percent, decimal amount)
+    {
+        var caps = new List<decimal>();
+        if (percent > 0) caps.Add(Math.Round(invoiceTotal * percent / 100m, 2, MidpointRounding.AwayFromZero));
+        if (amount > 0) caps.Add(amount);
+        return caps.Count == 0 ? 0 : caps.Min();
     }
 }

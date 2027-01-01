@@ -3,6 +3,7 @@ using System.Text;
 using FastCom.Infrastructure.Identity;
 using FastCom.Infrastructure.Persistence;
 using FastCom.Server.Auth;
+using FastCom.Server.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -269,12 +270,19 @@ app.UseExceptionHandler(errorApp =>
         Log.Error(ex, "❌ Unhandled exception on {Method} {Path}",
                   context.Request.Method, context.Request.Path);
 
-        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        /* فشل الترقيم رسالته عربية صريحة ومقصودة للمستخدم — تصل كما هي
+           بـ400 بدل الرسالة العامة، في كل مسارات إنشاء المستندات. */
+        var isNumbering = ex is NumberingException;
+        context.Response.StatusCode = isNumbering
+            ? StatusCodes.Status400BadRequest
+            : StatusCodes.Status500InternalServerError;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsJsonAsync(new
         {
             success = false,
-            message = "حدث خطأ أثناء تنفيذ العملية. برجاء المحاولة مرة أخرى.",
+            message = isNumbering
+                ? ex!.Message
+                : "حدث خطأ أثناء تنفيذ العملية. برجاء المحاولة مرة أخرى.",
 
             // للتشخيص في Development بس — نوع الاستثناء والرسالة (من غير stack trace)
             error     = context.RequestServices
@@ -321,6 +329,11 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
+/* أي مسار API غير موجود يرد JSON 404 — لا صفحة الواجهة.
+   بدونه يصل العميلَ HTML فيفشل تحليله وتظهر أخطاء مضللة. */
+app.Map("/api/{*path}", () => Results.Json(
+    new { message = "المسار المطلوب غير موجود" }, statusCode: StatusCodes.Status404NotFound));
 
 // 🔗 SPA routing — أي route مش /api يروح للـ Client
 // 🔴 AllowAnonymous إلزامي: الـ FallbackPolicy كان هيرفض يرجّع index.html

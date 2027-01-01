@@ -278,7 +278,7 @@
                                         <circle cx="12" cy="12" r="10"/>
                                         <path d="M12 6v6l4 2" stroke-linecap="round"/>
                                     </svg>
-                                    الرقم الحالي
+                                    آخر رقم صادر
                                 </div>
                             </th>
                             <th class="col-example">
@@ -288,7 +288,7 @@
                                         <polyline points="16 18 22 12 16 6"/>
                                         <polyline points="8 6 2 12 8 18"/>
                                     </svg>
-                                    مثال
+                                    الرقم التالي
                                 </div>
                             </th>
                             @if (CanManage)
@@ -318,17 +318,21 @@
                                     </div>
                                 </td>
                                 <td class="col-reset">
-                                    <span class="reset-badge reset-badge--@s.ResetPeriod.ToLower()">
-                                        @ResetAr(s.ResetPeriod)
-                                    </span>
+                                    <div class="reset-cell">
+                                        <span class="reset-badge reset-badge--@s.ResetPeriod.ToLower()">
+                                            @ResetAr(s.ResetPeriod)
+                                        </span>
+                                        <span class="reset-period">@PeriodAr(s)</span>
+                                    </div>
                                 </td>
                                 <td class="col-current">
-                                    <div class="num-center current-num">
-                                        @s.CurrentNumber.ToString("N0")
+                                    <div class="current-cell">
+                                        <span class="current-code" dir="ltr">@(s.CurrentNumber > 0 ? FullNumber(s, s.CurrentNumber) : "— لم يصدر بعد —")</span>
+                                        <span class="current-counter">العدّاد: @s.CurrentNumber.ToString("N0")</span>
                                     </div>
                                 </td>
                                 <td class="col-example">
-                                    <span class="example-code">@Example(s)</span>
+                                    <span class="example-code" dir="ltr">@FullNumber(s, s.CurrentNumber + 1)</span>
                                 </td>
                                 @if (CanManage)
                                 {
@@ -425,7 +429,7 @@
                 </div>
                 <div class="modal-header-text">
                     <div class="modal-title">تجهيز سنة جديدة</div>
-                    <div class="modal-sub">إنشاء سلاسل ترقيم للسنة القادمة</div>
+                    <div class="modal-sub">إنشاء سلاسل ترقيم لسنة تختارها</div>
                 </div>
                 <button class="modal-close-btn" @onclick="ClosePrepare" type="button" aria-label="إغلاق">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
@@ -446,10 +450,13 @@
                     </svg>
                     <div class="modal-info-text">
                         <p>
-                            سيتم إنشاء نسخ من جميع سلاسل الترقيم للسنة
-                            <strong class="modal-year-badge">@_prepareYear</strong>
+                            سيتم إنشاء نسخ من جميع سلاسل الترقيم للسنة المختارة
                             مع تصفير الأرقام من البداية.
                         </p>
+                        <label class="form-label">السنة</label>
+                        <input type="number" class="form-input" min="2020" max="2100" step="1"
+                               value="@_prepareYear"
+                               @onchange="e => _prepareYear = short.TryParse(e.Value?.ToString(), out var y) ? y : _prepareYear" />
                     </div>
                 </div>
             </div>
@@ -572,9 +579,9 @@
                         </label>
                         <div class="form-input-wrap form-input-wrap--select">
                             <select id="edit-reset" class="form-input form-select" @bind="_editReset">
-                                <option value="Never">أبداً</option>
-                                <option value="Yearly">سنوي</option>
-                                <option value="Monthly">شهري</option>
+                                <option value="Never">لا يُصفَّر أبدًا (مستمر)</option>
+                                <option value="Yearly">سنوي (يُصفَّر كل سنة)</option>
+                                <option value="Monthly">شهري (يُصفَّر كل شهر)</option>
                             </select>
                             <span class="form-select-arrow">
                                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
@@ -612,7 +619,7 @@
                         </label>
                         <div class="preview-box">
                             <span class="preview-value">
-                                @(_editPrefix)@((_editCurrent + 1).ToString().PadLeft(_editLength, '0'))
+                                @EditPreview()
                             </span>
                         </div>
                     </div>
@@ -975,9 +982,9 @@
     .col-type    { width: 160px; }
     .col-prefix  { width: 110px; }
     .col-len     { width: 110px; }
-    .col-reset   { width: 130px; }
-    .col-current { width: 140px; }
-    .col-example { width: 160px; }
+    .col-reset   { width: 170px; }
+    .col-current { width: 190px; }
+    .col-example { width: 170px; }
     .col-actions { width: 100px; }
 
     .doc-type-cell { display: flex; align-items: center; gap: 9px; }
@@ -1038,6 +1045,15 @@
     .reset-badge--never   { background: #f1f5f9; color: #64748b;  border: 1px solid #e2e8f0; }
     .reset-badge--yearly  { background: #dcfce7; color: #16a34a;  border: 1px solid #bbf7d0; }
     .reset-badge--monthly { background: #fef9c3; color: #ca8a04;  border: 1px solid #fde68a; }
+
+    .reset-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+    .reset-period { font-size: 11.5px; color: #94a3b8; font-weight: 500; }
+    .current-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+    .current-code {
+        font-family: 'Courier New', Courier, monospace;
+        font-size: 12.5px; font-weight: 700; color: #1c2c44; letter-spacing: .5px;
+    }
+    .current-counter { font-size: 11.5px; color: #94a3b8; font-variant-numeric: tabular-nums; }
 
     .current-num {
         font-size: 14px;
@@ -1525,7 +1541,7 @@
     private bool               _fabOpen;
 
     private bool  _prepareOpen;
-    private short _prepareYear = (short)(DateTime.UtcNow.Year + 1);
+    private short _prepareYear = (short)DateTime.UtcNow.Year;
     private bool  _prepareBusy;
 
     private bool          _editOpen;
@@ -1608,7 +1624,10 @@
 
     private void OpenPrepare()
     {
-        _prepareYear = (short)(DateTime.UtcNow.Year + 1);
+        /* الافتراضي: السنة الحالية إن غابت سلاسلها (حالة أول يناير)،
+           وإلا السنة القادمة تجهيزًا مبكرًا. والسنة قابلة للتغيير في الحوار. */
+        var current = (short)DateTime.UtcNow.Year;
+        _prepareYear = _allYears.Contains(current) ? (short)(current + 1) : current;
         _prepareOpen = true;
         StateHasChanged();
     }
@@ -1626,7 +1645,7 @@
         try
         {
             var res = await Http.PostAsJsonAsync(
-                $"api/master/numbering/prepare-year?year={_prepareYear}", new { });
+                "api/master/numbering/prepare-year", new { year = _prepareYear });
             if (res.IsSuccessStatusCode)
             {
                 Snackbar.Add($"تم إنشاء سلاسل سنة {_prepareYear}", Severity.Success);
@@ -1739,14 +1758,28 @@
 
     private static string ResetAr(string r) => r switch
     {
-        "Never"   => "أبداً",
+        "Never"   => "لا يُصفَّر أبدًا",
         "Yearly"  => "سنوي",
         "Monthly" => "شهري",
         _         => r
     };
 
-    private static string Example(NumberingDto s)
-        => $"{s.Prefix}{s.CurrentNumber.ToString().PadLeft(s.NumberLength, '0')}";
+    /* الفترة التي تنتمي إليها السلسلة بحسب دورية تصفيرها */
+    private static string PeriodAr(NumberingDto s) => s.ResetPeriod switch
+    {
+        "Never"   => "مستمر عبر السنوات",
+        "Monthly" => $"شهر {DateTime.Now:MM}/{s.Year}",
+        _         => $"سنة {s.Year}"
+    };
+
+    /* الصيغة الفعلية للإصدار (usp_GetNextNumber): بادئة + سنة + شرطة + رقم
+       لكل الدوريات — الشهري لا يدخل الشهر في الصيغة ولا يُصفَّر شهريًا فعليًا */
+    private static string FullNumber(NumberingDto s, int n)
+        => $"{s.Prefix}{s.Year}-{n.ToString().PadLeft(s.NumberLength, '0')}";
+
+    private string EditPreview()
+        => _editItem is null ? ""
+           : $"{_editPrefix}{_editItem.Year}-{(_editCurrent + 1).ToString().PadLeft(_editLength, '0')}";
 
     private record NumberingDto(
         int    NumberSequenceId,

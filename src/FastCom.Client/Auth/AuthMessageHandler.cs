@@ -71,10 +71,7 @@ public class AuthMessageHandler : DelegatingHandler
                 if (!string.IsNullOrWhiteSpace(raw) && raw.TrimStart().StartsWith("<"))
                 {
                     throw new HttpRequestException(
-                        $"الإندبوينت `{path}` مش موجود على السيرفر — " +
-                        "السيرفر رجّع صفحة HTML مش بيانات. " +
-                        "اتأكد إن ملف الكنترولر متنسوخ في `FastCom.Server` " +
-                        "وإنك عملت **rebuild للسيرفر** (مش Client بس).");
+                        "تعذر تحميل البيانات المطلوبة، يرجى المحاولة مرة أخرى.");
                 }
 
                 /* نرجّع الـ content تاني */

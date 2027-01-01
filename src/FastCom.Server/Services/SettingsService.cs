@@ -175,6 +175,10 @@ public static class SettingKeys
 
     public const string ExpenseMaxAmount       = "EXPENSE.MAX_AMOUNT";
     public const string PaymentMaxAmount       = "PAYMENT.MAX_AMOUNT";
+    /* سقف خصم التسوية عند التحصيل: الأقل من النسبة من قيمة الفاتورة والمبلغ.
+       قيمة صفر أو أقل في أيٍّ منهما تعني إلغاء ذلك الحد وحده. */
+    public const string SettlementDiscountMaxPercent = "PAYMENT.SETTLEMENT_DISCOUNT_MAX_PERCENT";
+    public const string SettlementDiscountMaxAmount  = "PAYMENT.SETTLEMENT_DISCOUNT_MAX_AMOUNT";
     /* 🔴 كان ناقص — TreasuryController كان فيه سقف hard-coded من غير مفتاح.
        ⚠️ لسه مش متضاف في الـ seed — هيشتغل بالقيمة الافتراضية لحد ما يتضاف. */
     public const string TreasuryMaxAmount      = "TREASURY.MAX_AMOUNT";
@@ -205,6 +209,8 @@ public static class SettingDefaults
        من غير مفتاح ولا قيمة افتراضية. */
     public const decimal ExpenseMaxAmount         = 10_000_000m;
     public const decimal PaymentMaxAmount         = 100_000_000m;
+    public const decimal SettlementDiscountMaxPercent = 5m;
+    public const decimal SettlementDiscountMaxAmount  = 1_000m;
     public const decimal TreasuryMaxAmount        = 100_000_000m;
     /* المرحلة 2: الخزينة الافتراضية — موجود في `sql/FastCom-treasury-multi.sql`. */
     public const string  TreasuryDefaultBox       = "MAIN";

@@ -23,6 +23,38 @@ public class AuthUser
 
     /// <summary>مدير النظام؟</summary>
     public bool IsAdmin => Roles.Contains("ADMIN", StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>حرفا الصورة الرمزية — تعريف واحد لكل المواضع.</summary>
+    public string Initials
+    {
+        get
+        {
+            var n = DisplayName.Trim();
+            if (n.Length == 0) return "؟";
+            var parts = n.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length >= 2
+                ? (parts[0][0].ToString() + parts[1][0]).ToUpperInvariant()
+                : n.Substring(0, Math.Min(2, n.Length)).ToUpperInvariant();
+        }
+    }
+
+    /// <summary>اسم الدور بالعربية للعرض.</summary>
+    public static string RoleAr(string? code) => (code ?? "").Trim().ToUpperInvariant() switch
+    {
+        "ADMIN"   => "مدير النظام",
+        "GM"      => "مدير عام",
+        "OPSMGR"  => "مدير تشغيل",
+        "OPSEMP"  => "موظف تشغيل",
+        "FINMGR"  => "مدير مالي",
+        "ACCT"    => "محاسب",
+        "HRMGR"   => "مدير موارد بشرية",
+        "FLTMGR"  => "مدير أسطول",
+        "DATAENT" => "مدخل بيانات",
+        "VIEWER"  => "مشاهد",
+        "PORTAL"  => "بوابة عميل",
+        ""        => "مستخدم",
+        _         => code!
+    };
 }
 
 /// <summary>طلب تسجيل الدخول.</summary>

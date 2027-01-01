@@ -146,7 +146,7 @@ public class FleetController : ControllerBase
     // ═══════════════════ TRAILERS ═══════════════════
 
     public record TrailerItem(int TrailerId, string TrailerCode, string? PlateNumber, string TrailerType,
-        byte? SizeFeet, string OwnershipType, string Status);
+        byte? SizeFeet, string OwnershipType, string Status, int TripsCount = 0, bool IsDeleted = false);
 
     public record TrailerDetail(int TrailerId, string TrailerCode, string? PlateNumber, string TrailerType,
         byte? SizeFeet, string OwnershipType, int? SupplierId, DateOnly? LicenseExpiryDate,
@@ -159,11 +159,14 @@ public class FleetController : ControllerBase
     [HttpGet("trailers")]
     [Authorize(Policy = "PERM:FLEET.VIEW")]
     public async Task<IActionResult> Trailers(CancellationToken ct) =>
+        /* المقطورة المحذوفة ناعمًا والمرتبطة برحلات تظهر موسومة — وإلا بدت
+           الشاشة فارغة رغم وجود مراجع لها في الرحلات */
         Ok(await _db.Trailers.AsNoTracking()
-            .Where(t => !t.IsDeleted)
+            .Where(t => !t.IsDeleted || _db.Trips.Any(tr => tr.TrailerId == t.TrailerId))
             .OrderByDescending(t => t.TrailerId)
             .Select(t => new TrailerItem(t.TrailerId, t.TrailerCode, t.PlateNumber, t.TrailerType,
-                t.SizeFeet, t.OwnershipType, t.Status))
+                t.SizeFeet, t.OwnershipType, t.Status,
+                _db.Trips.Count(tr => tr.TrailerId == t.TrailerId), t.IsDeleted))
             .ToListAsync(ct));
 
     [HttpGet("trailers/{id:int}")]

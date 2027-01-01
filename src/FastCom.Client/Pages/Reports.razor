@@ -507,7 +507,7 @@
                             <div class="rpt-kpi-card kpi-amber">
                                 <div class="rpt-kpi-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Schedule" /></div>
                                 <div class="rpt-kpi-data">
-                                    <div class="rpt-kpi-label">لسه مفتوحة</div>
+                                    <div class="rpt-kpi-label">بعد مفتوحة</div>
                                     <div class="rpt-kpi-value">@_ot.Open</div>
                                     <div class="rpt-kpi-sub">@_ot.NotInvoiced مش مفوترة</div>
                                 </div>
@@ -636,7 +636,7 @@
                                 <div class="rpt-kpi-data">
                                     <div class="rpt-kpi-label">المحصّل</div>
                                     <div class="rpt-kpi-value">@Money(_fs.Collected)</div>
-                                    <div class="rpt-kpi-sub">@_fs.PaymentCount دفعة</div>
+                                    <div class="rpt-kpi-sub">@_fs.PaymentCount دفعة@(_fs.SettlementDiscounts > 0 ? $" · خصم تسوية {Money(_fs.SettlementDiscounts)}" : "")</div>
                                 </div>
                             </div>
                             <div class="rpt-kpi-card kpi-red">
@@ -736,6 +736,7 @@
                                         <th scope="col" class="th-start">العميل</th>
                                         <th scope="col" class="th-num">المفوتر</th>
                                         <th scope="col" class="th-num">المحصّل</th>
+                                        <th scope="col" class="th-num">خصم التسوية</th>
                                         <th scope="col" class="th-num">الرصيد</th>
                                     </tr>
                                 </thead>
@@ -748,6 +749,7 @@
                                             </td>
                                             <td class="td-num">@Money(c.Invoiced)</td>
                                             <td class="td-num td-muted">@Money(c.Paid)</td>
+                                            <td class="td-num td-muted">@Money(c.SettlementDiscount)</td>
                                             <td class="td-num @NumClass(-c.Balance)">
                                                 <strong>@Money(c.Balance)</strong>
                                             </td>
@@ -755,7 +757,7 @@
                                     }
                                     @if (_custs is null || _custs.Count == 0)
                                     {
-                                        <tr><td colspan="4" class="td-empty">لا توجد أرصدة</td></tr>
+                                        <tr><td colspan="5" class="td-empty">لا توجد أرصدة</td></tr>
                                     }
                                 </tbody>
                             </table>
@@ -960,9 +962,16 @@
                                         <strong class="@SignCls(_pnl.GrossProfit)">@Money(_pnl.GrossProfit)</strong>
                                     </div>
                                     <div class="rpt-pnl-row pnl-cost">
-                                        <span>(-) المصروفات الإدارية</span>
+                                        <span>(-) المصروفات الإدارية وخصومات التسوية</span>
                                         <span class="val-neg">@Money(_pnl.OperatingExpenses)</span>
                                     </div>
+                                    @if (_pnl.SettlementDiscounts > 0)
+                                    {
+                                        <div class="rpt-pnl-row pnl-sub">
+                                            <span>منها خصومات تسوية العملاء عند التحصيل</span>
+                                            <span>@Money(_pnl.SettlementDiscounts)</span>
+                                        </div>
+                                    }
                                     <div class="rpt-pnl-row pnl-net">
                                         <span><strong>= صافي الربح</strong></span>
                                         <strong class="@SignCls(_pnl.NetProfit)">@Money(_pnl.NetProfit)</strong>
@@ -2112,7 +2121,7 @@
                                 </div>
                             </div>
                             <div class="rpt-kpi-card kpi-green">
-                                <div class="rpt-kpi-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.AttachMoney" /></div>
+                                <div class="rpt-kpi-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Payments" /></div>
                                 <div class="rpt-kpi-data">
                                     <div class="rpt-kpi-label">ضمانات محتجزة</div>
                                     <div class="rpt-kpi-value">@Money(_det.Summary?.GuaranteeHeld ?? 0)</div>
@@ -3515,7 +3524,7 @@
     public class Perms { public bool Operations { get; set; } public bool Financial { get; set; } public bool Fleet { get; set; } public bool Export { get; set; } public bool Suppliers { get; set; } }
     public class RangeDto { public string From { get; set; } = ""; public string To { get; set; } = ""; }
     public class PnlRes { public RangeDto? Range { get; set; } public PnlSummary? Summary { get; set; } public List<PnlMonth>? Months { get; set; } public List<PnlCostRow>? CostRows { get; set; } }
-    public class PnlSummary { public decimal Revenue { get; set; } public decimal Tax { get; set; } public decimal OperationCost { get; set; } public decimal GrossProfit { get; set; } public decimal OperatingExpenses { get; set; } public decimal NetProfit { get; set; } public decimal GrossMargin { get; set; } public decimal NetMargin { get; set; } public int InvoiceCount { get; set; } public int ExpenseCount { get; set; } }
+    public class PnlSummary { public decimal Revenue { get; set; } public decimal Tax { get; set; } public decimal OperationCost { get; set; } public decimal GrossProfit { get; set; } public decimal OperatingExpenses { get; set; } public decimal NetProfit { get; set; } public decimal GrossMargin { get; set; } public decimal NetMargin { get; set; } public int InvoiceCount { get; set; } public int ExpenseCount { get; set; } public decimal SettlementDiscounts { get; set; } }
     public class PnlMonth { public string Month { get; set; } = ""; public string MonthName { get; set; } = ""; public decimal Revenue { get; set; } public decimal Tax { get; set; } public decimal OperationCost { get; set; } public decimal OperatingExpenses { get; set; } }
     public class PnlCostRow { public string TypeName { get; set; } = ""; public int Count { get; set; } public decimal Amount { get; set; } }
     public class CmpRes { public List<CompareRow>? Rows { get; set; } }
@@ -3546,10 +3555,10 @@
     public class FleetRes { public RangeDto? Range { get; set; } public FleetTotals Totals { get; set; } = new(); public List<DriverRow> Drivers { get; set; } = new(); public List<VehicleRow> Vehicles { get; set; } = new(); public bool Truncated { get; set; } }
     public class OpTotals { public int Count { get; set; } public decimal Revenue { get; set; } public decimal Cost { get; set; } public decimal Profit { get; set; } public decimal MarginPct { get; set; } public decimal Invoiced { get; set; } public decimal Collected { get; set; } public int Open { get; set; } public int NotInvoiced { get; set; } }
     public class OpRow { public long OperationId { get; set; } public string OperationNumber { get; set; } = ""; public string CustomerName { get; set; } = ""; public string Status { get; set; } = ""; public bool IsOpen { get; set; } public string? PlannedDate { get; set; } public string? DeliveredAt { get; set; } public decimal Revenue { get; set; } public decimal DirectCost { get; set; } public decimal AllocatedTripCost { get; set; } public decimal TotalCost { get; set; } public decimal Profit { get; set; } public decimal MarginPct { get; set; } public decimal Invoiced { get; set; } public decimal Collected { get; set; } public decimal Due { get; set; } public string? InvoiceNumber { get; set; } public decimal BillableRevenue { get; set; } public decimal DriverFreight { get; set; } }
-    public class FinSummary { public decimal Invoiced { get; set; } public decimal Collected { get; set; } public decimal Expenses { get; set; } public decimal Receivable { get; set; } public decimal NetCash { get; set; } public int InvoiceCount { get; set; } public int PaymentCount { get; set; } }
+    public class FinSummary { public decimal Invoiced { get; set; } public decimal Collected { get; set; } public decimal Expenses { get; set; } public decimal Receivable { get; set; } public decimal NetCash { get; set; } public int InvoiceCount { get; set; } public int PaymentCount { get; set; } public decimal SettlementDiscounts { get; set; } }
     public class MonthRow { public string Month { get; set; } = ""; public string MonthName { get; set; } = ""; public decimal Invoiced { get; set; } public decimal Collected { get; set; } public decimal Expenses { get; set; } public decimal Net { get; set; } }
     public class ExpenseRow { public string TypeName { get; set; } = ""; public int Count { get; set; } public decimal Total { get; set; } public decimal Approved { get; set; } }
-    public class CustomerRow { public int CustomerId { get; set; } public string CustomerName { get; set; } = ""; public decimal Invoiced { get; set; } public decimal Paid { get; set; } public decimal Balance { get; set; } }
+    public class CustomerRow { public int CustomerId { get; set; } public string CustomerName { get; set; } = ""; public decimal Invoiced { get; set; } public decimal Paid { get; set; } public decimal Balance { get; set; } public decimal SettlementDiscount { get; set; } }
     public class DriverRow { public int DriverId { get; set; } public string DriverName { get; set; } = ""; public int Trips { get; set; } public int Completed { get; set; } public decimal TotalKm { get; set; } public decimal AvgHours { get; set; } public decimal CustodyIssued { get; set; } public int OpenCustodies { get; set; } }
     public class VehicleRow { public int VehicleId { get; set; } public string PlateNumber { get; set; } = ""; public int Trips { get; set; } public int Completed { get; set; } public decimal TotalKm { get; set; } public decimal TripCost { get; set; } public int MaintCount { get; set; } public decimal MaintCost { get; set; } public decimal Revenue { get; set; } public decimal Profit { get; set; } public decimal CostPerKm { get; set; } }
     public class FleetTotals { public int Trips { get; set; } public int Completed { get; set; } public decimal TotalKm { get; set; } public decimal MaintCost { get; set; } public int Custodies { get; set; } public decimal CustodyOut { get; set; } }
