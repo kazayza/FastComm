@@ -192,19 +192,24 @@ public class AuthService
     public Task<bool> IsTokenValidAsync() => _store.IsNotExpiredAsync();
 
     /// <summary>تسجيل الخروج.</summary>
-    public async Task LogoutAsync()
+    /// <param name="notifyStateChanged">
+    /// false عند الخروج مع إعادة تحميل كاملة للصفحة: إشعار تغيّر الحالة
+    /// قبل إعادة التحميل يجعل الصفحة الحالية تُعاد رسمها بلا صلاحية
+    /// وتتنافس مع التحويل لصفحة الدخول، فيظهر خطأ تحميل عابر.
+    /// </param>
+    public async Task LogoutAsync(bool notifyStateChanged = true)
     {
         try { await _http.PostAsync("api/auth/logout", null); }
         catch { /* مش مهم — الأهم إننا نمسح من الـ Browser */ }
 
         await _store.ClearAsync();
-        OnStateChanged?.Invoke();
+        if (notifyStateChanged) OnStateChanged?.Invoke();
     }
 
     /// <summary>بيمسح من الـ Browser بس (لو التوكن بايظ).</summary>
-    public async Task ClearLocalAsync()
+    public async Task ClearLocalAsync(bool notifyStateChanged = true)
     {
         await _store.ClearAsync();
-        OnStateChanged?.Invoke();
+        if (notifyStateChanged) OnStateChanged?.Invoke();
     }
 }

@@ -180,7 +180,15 @@
         </div>
     }
 
-    @if (!Any)
+    @if (!_permsLoaded)
+    {
+        @* قبل وصول رد فحص الصلاحية: حالة تحقق فقط — لا رسالة منع وميضية *@
+        <div class="rpt-no-access" role="status" aria-live="polite">
+            <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+            <div class="rpt-no-access-title">جارٍ التحقق من الصلاحيات...</div>
+        </div>
+    }
+    else if (!Any && !_permsError)
     {
         <div class="rpt-no-access">
             <div class="rpt-no-access-icon" aria-hidden="true">
@@ -3162,6 +3170,7 @@
        لكل التبويبات عند كل فتح أو تطبيق كما كان سابقًا ── */
     private int _stamp;
     private bool _permsLoaded;
+    private bool _permsError;
     private readonly Dictionary<int, int> _tabStamp = new();
 
     private async Task SelectTab(int n)
@@ -3174,16 +3183,29 @@
     private async Task LoadAsync()
     {
         _stamp++;
-        if (!_permsLoaded)
+        if (!_permsLoaded || _permsError)
         {
-            var can = await Http.GetFromJsonAsync<Perms>("api/reports/can");
-            if (can is not null)
+            _permsError = false; _err = null;
+            try
             {
-                CanOps = can.Operations; CanFin = can.Financial;
-                CanFleet = can.Fleet; CanExport = can.Export;
-                CanSup = can.Suppliers;
+                var can = await Http.GetFromJsonAsync<Perms>("api/reports/can");
+                if (can is not null)
+                {
+                    CanOps = can.Operations; CanFin = can.Financial;
+                    CanFleet = can.Fleet; CanExport = can.Export;
+                    CanSup = can.Suppliers;
+                }
+                _permsError = can is null;
+            }
+            catch
+            {
+                /* فشل الفحص ليس منعًا — تظهر رسالة الخطأ وحدها،
+                   و«تطبيق» يعيد المحاولة */
+                _permsError = true;
+                _err = "تعذّر التحقق من صلاحيات التقارير. حاول مرة أخرى.";
             }
             _permsLoaded = true;
+            if (_permsError) return;
         }
 
         if (_tab < 0) _tab = CanOps ? 0 : (CanFin ? 1 : (CanFleet ? 2 : 0));

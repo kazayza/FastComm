@@ -38,7 +38,9 @@ public class JwtAuthStateProvider : AuthenticationStateProvider
             // التوكن خلص وقته؟
             if (!await _auth.IsTokenValidAsync())
             {
-                await _auth.ClearLocalAsync();
+                /* بلا إشعار: الإشعار هنا يعيد استدعاء هذه الدالة نفسها
+                   عبر NotifyAuthenticationStateChanged فيدور بلا داعٍ */
+                await _auth.ClearLocalAsync(notifyStateChanged: false);
                 return await Anonymous;
             }
 
